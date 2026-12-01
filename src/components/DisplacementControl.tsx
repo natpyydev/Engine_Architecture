@@ -39,7 +39,7 @@ export const DisplacementControl: React.FC<DisplacementControlProps> = ({ params
         max={L.displacementL.max}
         step={L.displacementL.step}
         value={Math.min(L.displacementL.max, Math.max(L.displacementL.min, dispL))}
-        onChange={(v) => onChange(withDisplacement(params, v))}
+        onChange={(v: number) => onChange(withDisplacement(params, v))}
         accent="accent-sky-500"
         valueClass="text-sky-400"
         leftHint={`${L.displacementL.min} L`}
@@ -52,7 +52,7 @@ export const DisplacementControl: React.FC<DisplacementControlProps> = ({ params
         max={L.boreMm.max}
         step={L.boreMm.step}
         value={params.boreMm}
-        onChange={(v) => onChange({ boreMm: v })}
+        onChange={(v: number) => onChange({ boreMm: v })}
         accent="accent-emerald-500"
       />
       <LabSlider
@@ -62,7 +62,7 @@ export const DisplacementControl: React.FC<DisplacementControlProps> = ({ params
         max={L.strokeMm.max}
         step={L.strokeMm.step}
         value={params.strokeMm}
-        onChange={(v) => onChange({ strokeMm: v })}
+        onChange={(v: number) => onChange({ strokeMm: v })}
         accent="accent-amber-500"
       />
       <div className="space-y-0.5 pt-2 border-t border-slate-800/80">

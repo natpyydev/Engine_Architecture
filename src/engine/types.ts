@@ -35,3 +35,9 @@ export interface ComponentInspectionData {
 export type ViewMode = 'normal' | 'cutaway' | 'exploded';
 
 export type SeeThroughMode = 'solid' | 'translucent' | 'ghost';
+
+/** Keys of the ENGINES record in engineRegistry.ts. */
+export type EngineId = 'v8_lexus' | 'i6_bmw' | 'boxer4_subaru';
+
+/** Transmission positions used by the gearRatios tables in engineRegistry.ts. */
+export type GearPosition = 'R' | 'N' | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;

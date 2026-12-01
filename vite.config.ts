@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig({
+  // Relative base: every built JS/CSS/Three.js asset resolves under
+  // https://natpyydev.github.io/Engine_Architecture/ (and under any other sub-path).
   base: './',
   plugins: [react()],
   server: {
@@ -14,7 +16,6 @@ export default defineConfig({
       output: {
         manualChunks: {
           three: ['three'],
-          katex: ['katex'],
           vendor: ['react', 'react-dom', 'lucide-react']
         }
       }
