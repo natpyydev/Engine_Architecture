@@ -19,13 +19,15 @@ export interface CylinderMaterialSpec {
   /** Highest sensible continuous gas-side wall temperature, K */
   maxServiceTempK: number;
   densityKgM3: number;
+  /** Linear thermal expansion coefficient alpha, 1/K (handbook values near room temperature) */
+  expansionPerK: number;
   look: { block: PartLook; piston: PartLook; liner: PartLook };
 }
 
 /**
  * "aluminum_alloy" reproduces the original look exactly (default).
- * Conductivities / densities are typical handbook values; max service temperatures are practical
- * engineering limits, rounded for the simulation.
+ * Conductivity k, density and expansion coefficient alpha are typical handbook values (rounded);
+ * max service temperatures are practical engineering limits, rounded for the simulation.
  */
 export const CYLINDER_MATERIALS: Record<CylinderMaterialId, CylinderMaterialSpec> = {
   aluminum_alloy: {
@@ -35,6 +37,7 @@ export const CYLINDER_MATERIALS: Record<CylinderMaterialId, CylinderMaterialSpec
     conductivityWmK: 150,
     maxServiceTempK: 573,
     densityKgM3: 2700,
+    expansionPerK: 23.0e-6,
     look: {
       block: { color: 0x334155, metalness: 0.72, roughness: 0.36, envMapIntensity: 1.5, grain: 'none' },
       piston: { color: 0xe2e8f0, metalness: 0.94, roughness: 0.12, envMapIntensity: 2.4, grain: 'none' },
@@ -48,6 +51,7 @@ export const CYLINDER_MATERIALS: Record<CylinderMaterialId, CylinderMaterialSpec
     conductivityWmK: 50,
     maxServiceTempK: 723,
     densityKgM3: 7200,
+    expansionPerK: 10.5e-6,
     look: {
       block: { color: 0x2b2d31, metalness: 0.55, roughness: 0.62, envMapIntensity: 0.9, grain: 'sand' },
       piston: { color: 0x8b8f96, metalness: 0.65, roughness: 0.45, envMapIntensity: 1.0, grain: 'sand' },
@@ -61,6 +65,7 @@ export const CYLINDER_MATERIALS: Record<CylinderMaterialId, CylinderMaterialSpec
     conductivityWmK: 45,
     maxServiceTempK: 873,
     densityKgM3: 7850,
+    expansionPerK: 12.3e-6,
     look: {
       block: { color: 0x3f4f63, metalness: 0.92, roughness: 0.28, envMapIntensity: 2.0, grain: 'brushed' },
       piston: { color: 0xcfd6df, metalness: 0.96, roughness: 0.18, envMapIntensity: 2.6, grain: 'none' },
@@ -74,6 +79,7 @@ export const CYLINDER_MATERIALS: Record<CylinderMaterialId, CylinderMaterialSpec
     conductivityWmK: 7,
     maxServiceTempK: 853,
     densityKgM3: 4430,
+    expansionPerK: 8.6e-6,
     look: {
       block: { color: 0x4b4a58, metalness: 0.88, roughness: 0.38, envMapIntensity: 1.8, grain: 'none' },
       piston: { color: 0x9a95ad, metalness: 0.9, roughness: 0.3, envMapIntensity: 2.0, grain: 'none' },

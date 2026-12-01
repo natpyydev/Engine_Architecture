@@ -294,17 +294,41 @@ export function applyCylinderMaterial(palette: EngineMaterialPalette, id: Cylind
   applyLook(palette.cylinderLiner, spec.look.liner);
 }
 
+// Wall-temperature heat map colours: cool blue -> cyan -> amber -> red
+const HEAT_MAP_STOPS: [number, THREE.Color][] = [
+  [0.0, new THREE.Color(0x2563eb)], // coolant temperature: blue
+  [0.35, new THREE.Color(0x06b6d4)], // cyan
+  [0.7, new THREE.Color(0xf59e0b)], // amber
+  [1.0, new THREE.Color(0xef4444)], // at the material limit: red
+];
+const heatTmp = new THREE.Color();
+
+/** Heat-map colour for a position 0 (cool) .. 1 (at the service-temperature limit). */
+export function getHeatMapColor(position01: number, out: THREE.Color = heatTmp): THREE.Color {
+  const t = Math.max(0, Math.min(1, position01));
+  for (let i = 1; i < HEAT_MAP_STOPS.length; i++) {
+    if (t <= HEAT_MAP_STOPS[i][0]) {
+      const [t0, c0] = HEAT_MAP_STOPS[i - 1];
+      const [t1, c1] = HEAT_MAP_STOPS[i];
+      return out.lerpColors(c0, c1, (t - t0) / (t1 - t0));
+    }
+  }
+  return out.copy(HEAT_MAP_STOPS[HEAT_MAP_STOPS.length - 1][1]);
+}
+
 /**
- * Overheat glow: 0 = none. Block / pistons / sleeves go dull red-hot as the wall temperature
- * climbs past the material's service limit. Cheap enough to call every frame.
+ * Wall-temperature heat map on the block, piston crowns and cylinder sleeves.
+ * position = (T_wall - T_coolant) / (T_limit - T_coolant): 0 = cool blue, 1 = red at the limit, >1 = glowing red.
+ * Cheap enough to call every frame.
  */
-export function applyThermalGlow(palette: EngineMaterialPalette, excess01: number) {
-  const g = Math.max(0, Math.min(1, excess01));
-  const set = (m: THREE.MeshStandardMaterial, k: number) => {
-    m.emissive.setHex(0xff3a00);
-    m.emissiveIntensity = g * k;
+export function applyHeatMap(palette: EngineMaterialPalette, position: number) {
+  const color = getHeatMapColor(position);
+  const over = Math.max(0, Math.min(1, position - 1)); // extra glow once the limit is exceeded
+  const set = (m: THREE.MeshStandardMaterial, base: number) => {
+    m.emissive.copy(color);
+    m.emissiveIntensity = base + over * 0.6;
   };
-  set(palette.piston, 0.6);
-  set(palette.cylinderLiner, 0.5);
-  set(palette.block, 0.25);
+  set(palette.piston, 0.45);
+  set(palette.cylinderLiner, 0.4);
+  set(palette.block, 0.18);
 }

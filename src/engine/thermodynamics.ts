@@ -1,66 +1,68 @@
-import { DiagnosticFaultType } from './types';
 import { EngineParams, DEFAULT_ENGINE_PARAMS, getDerivedGeometry } from './engineParams';
 import { getCylinderMaterial, CYLINDER_MATERIALS } from './cylinderMaterials';
-
-export interface ThermoResult {
-  pressureBar: number;
-  tempKelvin: number;
-  torqueNm: number;
-  faultNote?: string;
-}
-
-export interface CyclePoint {
-  crankDeg: number;
-  volumeCc: number;
-  pressureBar: number;
-  tempKelvin: number;
-  entropy: number;
-}
+import { calculateCylinderVolume } from './kinematics';
 
 /**
- * Combustion / heat-input model constants.
- * Heat input is expressed as a % of the baseline fuel energy (100 % = original behaviour).
- * Constant-volume heat release raises gas temperature in proportion to Q_in:
- *   T_peak = T_start + (T_peak,base - T_start) * (Q_in / Q_in,base)
- * and, at (nearly) constant volume, peak pressure follows the temperature ratio.
+ * Thermodynamics of the simulated four-stroke V8 at full load (wide-open throttle).
+ *
+ * The three user controls enter like this:
+ *   Control 1  heatInputPct  -> fuel energy per cycle Q_in, peak gas temperature and pressure, efficiency
+ *   Control 2  boreMm/stroke -> cylinder volumes V_d and V_c, air mass, Q_in, net work, power
+ *   Control 3  material      -> wall conductivity k -> wall temperature, heat loss, thermal expansion
  */
+
+export const GAMMA = 1.35; // ratio of specific heats used for compression / expansion
+
 export const COMBUSTION = {
-  startTempK: 800, // gas temperature when heat release starts (end of compression)
+  intakePressureBar: 1.02, // manifold pressure at full load
+  intakeTempK: 310, // intake air temperature
+  startTempK: 800, // gas temperature at the end of compression (assumed, includes hot residual gas)
   baselinePeakTempK: 2700, // peak gas temperature at 100 % heat input
   gasConstant: 287, // J/(kg*K), air
-  afrStoich: 14.7,
-  fuelLhvJPerKg: 44e6, // gasoline lower heating value
+  afrStoich: 14.7, // stoichiometric air-fuel ratio of gasoline
+  fuelLhvJPerKg: 44e6, // lower heating value of gasoline
   combustionEfficiency: 0.95,
-  wallTempK: 450, // mean cylinder wall temperature (material-dependent in Step 5)
-  lossFixed: 0.2, // fraction of ideal work lost regardless of load (crevices, exhaust blowdown ...)
-  lossVariable: 0.15, // extra wall heat-loss fraction at baseline peak temperature
+  wallTempK: 450, // reference wall temperature of the heat-loss model
+  lossFixed: 0.2, // fraction of ideal work lost regardless of heat input
+  lossVariable: 0.15, // extra heat-loss fraction at the baseline peak temperature
 } as const;
 
-/** Peak gas temperature (K) for a heat input given in percent of baseline. */
+/** Fuel price assumptions used for the peso (PHP) analysis. */
+export const FUEL = {
+  pricePhpPerLiter: 65.0,
+  densityKgPerLiter: 0.74,
+} as const;
+
+/**
+ * Wall heat transfer, gas -> wall -> coolant (series thermal resistances):
+ *   q'' = (T_gas,eff - T_coolant) / (1/h_g + t/k + 1/h_c)        [the t/k term is Q/t = k A dT / d per unit area]
+ *   T_wall = T_gas,eff - q'' / h_g
+ */
+export const WALL_MODEL = {
+  gasEffectiveFactor: 0.45, // cycle-averaged gas temperature / peak combustion temperature
+  gasSideH: 800, // W/(m^2*K)
+  wallThicknessM: 0.008,
+  coolantH: 4000, // W/(m^2*K)
+  coolantTempK: 363,
+  hotMarginK: 30, // within this many K of the service limit -> "near limit"
+  ambientRefK: 298, // reference temperature for thermal expansion
+} as const;
+
+/** Peak gas temperature (K) for a heat input given in percent of baseline: T = 800 + 1900 h. */
 export function getPeakCombustionTempK(heatInputPct: number): number {
   const h = heatInputPct / 100;
   return COMBUSTION.startTempK + (COMBUSTION.baselinePeakTempK - COMBUSTION.startTempK) * h;
 }
 
-/** Intake manifold pressure (bar) for a throttle fraction 0.05..1 (0.32 bar idle vacuum up to 1.02 bar WOT). */
-export function getIntakePressureBar(throttleFrac: number): number {
-  return 0.32 + 0.70 * Math.pow(throttleFrac, 1.15);
+/** State at the end of compression and at the end of constant-volume heat release. */
+export function getCombustionState(params: EngineParams = DEFAULT_ENGINE_PARAMS) {
+  const geo = getDerivedGeometry(params);
+  const compressionPressureBar = COMBUSTION.intakePressureBar * Math.pow(geo.compressionRatio, GAMMA);
+  const peakTempK = getPeakCombustionTempK(params.heatInputPct);
+  // Constant volume (ideal gas): P / T stays constant, so P_peak = P_comp x T_peak / T_start
+  const peakPressureBar = (compressionPressureBar * peakTempK) / COMBUSTION.startTempK;
+  return { compressionPressureBar, startTempK: COMBUSTION.startTempK, peakTempK, peakPressureBar };
 }
-
-/**
- * Steady-state wall heat transfer (gas -> wall -> coolant), series thermal resistances:
- *   q'' = (T_gas,eff - T_coolant) / (1/h_g + t/k + 1/h_c)
- *   T_wall (gas side) = T_gas,eff - q''/h_g
- * The wall material only enters through its conductivity k.
- */
-export const WALL_MODEL = {
-  gasEffectiveFactor: 0.45, // cycle-averaged effective gas temperature / peak combustion temperature (full load)
-  gasSideH: 800, // W/(m^2*K), gas-side effective heat-transfer coefficient
-  wallThicknessM: 0.008,
-  coolantH: 4000, // W/(m^2*K)
-  coolantTempK: 363,
-  hotMarginK: 30, // within this many K of the limit -> "hot" warning
-} as const;
 
 export type WallThermalStatus = 'ok' | 'hot' | 'overheat';
 
@@ -73,28 +75,24 @@ export interface WallThermalState {
   /** maxServiceTempK - wallTempK (negative = over the limit) */
   marginK: number;
   status: WallThermalStatus;
-  /** Wall-loss multiplier relative to the aluminum reference (series-resistance ratio) */
+  /** Wall-loss multiplier relative to aluminum (series-resistance ratio) */
   lossScale: number;
+  /** Growth of the bore diameter, dL = alpha x L0 x dT, from 298 K to the wall temperature, mm */
+  boreGrowthMm: number;
 }
 
 function wallResistance(conductivityWmK: number): number {
   return 1 / WALL_MODEL.gasSideH + WALL_MODEL.wallThicknessM / conductivityWmK + 1 / WALL_MODEL.coolantH;
 }
 
-export function getWallThermalState(
-  throttle: number,
-  params: EngineParams = DEFAULT_ENGINE_PARAMS
-): WallThermalState {
+export function getWallThermalState(params: EngineParams = DEFAULT_ENGINE_PARAMS): WallThermalState {
   const mat = getCylinderMaterial(params.material);
-  const throttleFrac = Math.max(0.05, Math.min(1.0, throttle / 100));
-  const gasEff =
-    WALL_MODEL.gasEffectiveFactor * getPeakCombustionTempK(params.heatInputPct) * (0.7 + 0.3 * throttleFrac);
+  const gasEff = WALL_MODEL.gasEffectiveFactor * getPeakCombustionTempK(params.heatInputPct);
   const R = wallResistance(mat.conductivityWmK);
   const flux = Math.max(0, (gasEff - WALL_MODEL.coolantTempK) / R); // W/m^2
   const wallTempK = gasEff - flux / WALL_MODEL.gasSideH;
   const marginK = mat.maxServiceTempK - wallTempK;
-  const status: WallThermalStatus =
-    marginK < 0 ? 'overheat' : marginK < WALL_MODEL.hotMarginK ? 'hot' : 'ok';
+  const status: WallThermalStatus = marginK < 0 ? 'overheat' : marginK < WALL_MODEL.hotMarginK ? 'hot' : 'ok';
   return {
     conductivityWmK: mat.conductivityWmK,
     maxServiceTempK: mat.maxServiceTempK,
@@ -104,179 +102,137 @@ export function getWallThermalState(
     marginK,
     status,
     lossScale: wallResistance(CYLINDER_MATERIALS.aluminum_alloy.conductivityWmK) / R,
+    boreGrowthMm: mat.expansionPerK * params.boreMm * (wallTempK - WALL_MODEL.ambientRefK),
   };
 }
 
 export interface CycleSummary {
-  /** Fuel energy released per cylinder per cycle, J */
-  qInJ: number;
+  airMassKg: number; // per cylinder per cycle
+  fuelMassKg: number; // per cylinder per cycle
+  qInJ: number; // heat input per cylinder per cycle
+  qOutJ: number; // heat rejected per cylinder per cycle (Q_in - W_net)
+  compressionPressureBar: number;
   peakPressureBar: number;
   peakTempK: number;
-  /** Air-standard Otto efficiency 1 - r^(1-gamma) */
-  etaOtto: number;
-  /** Fraction of ideal work lost to heat transfer and other losses */
+  etaOtto: number; // ideal Otto efficiency 1 - r^(1-gamma)
   lossFraction: number;
-  /** Indicated thermal efficiency = eta_Otto * (1 - loss) */
-  etaIndicated: number;
-  /** Indicated net work per cylinder per cycle, J */
-  netWorkJ: number;
-  /** Cylinder-wall heat transfer / material limits for the selected material */
+  etaIndicated: number; // eta_Otto x (1 - loss)
+  netWorkJ: number; // W_net per cylinder per cycle
+  indicatedTorqueNm: number; // W_net x cylinders / (4 pi)
   wall: WallThermalState;
 }
 
-/** One-number-per-quantity summary of the current cycle (what the Heat Input slider changes). */
-export function getCycleSummary(
-  throttle: number,
-  activeFault: DiagnosticFaultType = 'none',
-  params: EngineParams = DEFAULT_ENGINE_PARAMS
-): CycleSummary {
+/** All headline numbers for the current settings (per cylinder, per cycle, full load). */
+export function getCycleSummary(params: EngineParams = DEFAULT_ENGINE_PARAMS): CycleSummary {
   const geo = getDerivedGeometry(params);
-  const throttleFrac = Math.max(0.05, Math.min(1.0, throttle / 100));
-  const gamma = 1.35;
   const h = params.heatInputPct / 100;
 
-  // Charge mass at BDC (ideal gas), fuel mass at stoichiometric AFR, then fuel energy.
-  const pIntakePa = getIntakePressureBar(throttleFrac) * 1e5;
-  const tIntakeK = 310 + 20 * (1 - throttleFrac);
+  // Air mass in the full cylinder volume (ideal gas), fuel at stoichiometric air-fuel ratio
   const vMaxM3 = (geo.clearanceVolumeCc + geo.displacementPerCylCc) * 1e-6;
-  const mAirKg = (pIntakePa * vMaxM3) / (COMBUSTION.gasConstant * tIntakeK);
-  const qInJ =
-    (mAirKg / COMBUSTION.afrStoich) * COMBUSTION.fuelLhvJPerKg * COMBUSTION.combustionEfficiency * h;
+  const airMassKg =
+    (COMBUSTION.intakePressureBar * 1e5 * vMaxM3) / (COMBUSTION.gasConstant * COMBUSTION.intakeTempK);
+  const baseFuelMassKg = airMassKg / COMBUSTION.afrStoich;
+  const fuelMassKg = baseFuelMassKg * h;
+  const qInJ = fuelMassKg * COMBUSTION.fuelLhvJPerKg * COMBUSTION.combustionEfficiency;
 
-  // Peak pressure / temperature straight from the modelled cycle (same data as the P-V diagram).
-  let peakPressureBar = 0;
-  let peakTempK = 0;
-  for (const pt of generateReferenceOttoCycle(throttle, activeFault, params, 1)) {
-    if (pt.pressureBar > peakPressureBar) peakPressureBar = pt.pressureBar;
-    if (pt.tempKelvin > peakTempK) peakTempK = pt.tempKelvin;
-  }
-
-  const etaOtto = 1 - Math.pow(geo.compressionRatio, 1 - gamma);
-  const wall = getWallThermalState(throttle, params);
-  // Heat-loss scaling with temperature (as before) times the wall material's conductance vs aluminum.
+  const comb = getCombustionState(params);
+  const etaOtto = 1 - Math.pow(geo.compressionRatio, 1 - GAMMA);
+  const wall = getWallThermalState(params);
   const theta =
-    ((getPeakCombustionTempK(params.heatInputPct) - COMBUSTION.wallTempK) /
-      (COMBUSTION.baselinePeakTempK - COMBUSTION.wallTempK)) *
+    ((comb.peakTempK - COMBUSTION.wallTempK) / (COMBUSTION.baselinePeakTempK - COMBUSTION.wallTempK)) *
     wall.lossScale;
   const lossFraction = Math.min(0.9, Math.max(0, COMBUSTION.lossFixed + COMBUSTION.lossVariable * theta));
   const etaIndicated = etaOtto * (1 - lossFraction);
+  const netWorkJ = etaIndicated * qInJ;
 
-  return { qInJ, peakPressureBar, peakTempK, etaOtto, lossFraction, etaIndicated, netWorkJ: etaIndicated * qInJ, wall };
+  return {
+    airMassKg,
+    fuelMassKg,
+    qInJ,
+    qOutJ: qInJ - netWorkJ,
+    compressionPressureBar: comb.compressionPressureBar,
+    peakPressureBar: comb.peakPressureBar,
+    peakTempK: comb.peakTempK,
+    etaOtto,
+    lossFraction,
+    etaIndicated,
+    netWorkJ,
+    indicatedTorqueNm: (netWorkJ * geo.numCylinders) / (4 * Math.PI),
+    wall,
+  };
 }
 
-export function calculateThermodynamics(
-  cylCycleDeg: number,
+export interface OperatingPoint {
+  rpm: number;
+  indicatedPowerKw: number;
+  fuelKgPerHour: number;
+  fuelLitersPerHour: number;
+  costPhpPerHour: number;
+  costPhpPerKwh: number;
+}
+
+/** Power and fuel cost at a given engine speed: every cylinder fires once every 2 revolutions. */
+export function getOperatingPoint(params: EngineParams, rpm: number): OperatingPoint {
+  const geo = getDerivedGeometry(params);
+  const s = getCycleSummary(params);
+  const cyclesPerSecondPerCylinder = rpm / 120;
+  const indicatedPowerKw = (s.netWorkJ * geo.numCylinders * cyclesPerSecondPerCylinder) / 1000;
+  const fuelKgPerHour = s.fuelMassKg * geo.numCylinders * cyclesPerSecondPerCylinder * 3600;
+  const fuelLitersPerHour = fuelKgPerHour / FUEL.densityKgPerLiter;
+  const costPhpPerHour = fuelLitersPerHour * FUEL.pricePhpPerLiter;
+  return {
+    rpm,
+    indicatedPowerKw,
+    fuelKgPerHour,
+    fuelLitersPerHour,
+    costPhpPerHour,
+    costPhpPerKwh: indicatedPowerKw > 0 ? costPhpPerHour / indicatedPowerKw : 0,
+  };
+}
+
+export interface ThermoResult {
+  pressureBar: number;
+  tempKelvin: number;
+}
+
+const EXPANSION_REF_DEG = 375; // end of heat release (crank degrees of the 720-degree cycle)
+const expansionExponentCache = new Map<string, number>();
+
+/** Pressure and temperature of one cylinder for a given point of its cycle (shared by the live model and the solver). */
+function stageModel(
+  normDeg: number,
   volumeCc: number,
-  rpm: number,
-  throttle: number,
-  activeFault: DiagnosticFaultType = 'none',
-  cylinderId: number = 1,
-  params: EngineParams = DEFAULT_ENGINE_PARAMS
+  params: EngineParams,
+  expansionExponent: number
 ): ThermoResult {
   const geo = getDerivedGeometry(params);
-  const normDeg = ((cylCycleDeg % 720) + 720) % 720;
   const V_c = geo.clearanceVolumeCc;
   const V_max = V_c + geo.displacementPerCylCc;
-  const gamma = 1.35;
+  const comb = getCombustionState(params);
 
-  // Engine is OFF: ambient atmospheric equilibrium (1.01 bar, 25°C, 0 Nm)
-  if (rpm < 50) {
-    return {
-      pressureBar: 1.01,
-      tempKelvin: 298.15,
-      torqueNm: 0,
-      faultNote: undefined,
-    };
-  }
-
-  const throttleFrac = Math.max(0.05, Math.min(1.0, throttle / 100));
-  // Naturally Aspirated 5.0L Induction: 0.32 bar idle vacuum up to 1.02 bar at WOT with acoustic ram-air filling
-  const pIntake = getIntakePressureBar(throttleFrac);
-
-  let pressure = 1.0;
-  let tempK = 300;
-  let faultNote: string | undefined;
-
-  const isCyl3Misfire = activeFault === 'misfire_cyl3' && cylinderId === 3;
-  const isBlownGasket = activeFault === 'blown_gasket' && (cylinderId === 1 || cylinderId === 3);
-  const isPreIgnition = activeFault === 'pre_ignition' && cylinderId === 1;
-  const isValveFloat = activeFault === 'valve_float' && rpm > 4800;
-  const isLeanMix = activeFault === 'lean_mix';
+  let pressure: number;
+  let tempK: number;
 
   if (normDeg < 180) {
-    pressure = pIntake;
-    tempK = 310 + 20 * (1 - throttleFrac);
-
-    if (isBlownGasket) {
-      pressure = 0.85;
-      faultNote = 'Gasket leak: Intake manifold pressure diluted';
-    }
+    pressure = COMBUSTION.intakePressureBar;
+    tempK = COMBUSTION.intakeTempK;
   } else if (normDeg < 360) {
     const volRatio = V_max / Math.max(V_c, volumeCc);
-    let compPress = pIntake * Math.pow(volRatio, gamma);
-    let compTemp = 310 * Math.pow(volRatio, gamma - 1);
-
-    if (isBlownGasket) {
-      compPress *= 0.45;
-      compTemp *= 0.75;
-      faultNote = 'Blown Head Gasket: Severe compression loss (leak to Cyl 3)';
-    }
-
-    if (isValveFloat) {
-      compPress *= 0.65;
-      faultNote = 'Valve Float: Springs resonating; valves fail to seat';
-    }
-
-    if (isPreIgnition && normDeg >= 320) {
-      const detProgress = (normDeg - 320) / 40;
-      compPress = compPress + 120 * Math.sin(detProgress * Math.PI);
-      compTemp = compTemp + 1800 * detProgress;
-      faultNote = 'CRITICAL: Severe Pre-Ignition Detonation (Knock) before TDC!';
-    }
-
-    pressure = compPress;
-    tempK = compTemp;
+    // Charge temperature chosen so the gas reaches startTempK exactly at TDC
+    const chargeTempK = comb.startTempK / Math.pow(geo.compressionRatio, GAMMA - 1);
+    pressure = COMBUSTION.intakePressureBar * Math.pow(volRatio, GAMMA);
+    tempK = chargeTempK * Math.pow(volRatio, GAMMA - 1);
   } else if (normDeg < 540) {
-    if (isCyl3Misfire) {
-      const volRatio = V_max / Math.max(V_c, volumeCc);
-      pressure = pIntake * Math.pow(volRatio, gamma) * 0.85;
-      tempK = 380;
-      faultNote = 'Misfire: No spark event. Unburnt fuel discharged into exhaust.';
+    if (normDeg <= EXPANSION_REF_DEG) {
+      const rise = (normDeg - 360) / (EXPANSION_REF_DEG - 360);
+      pressure = comb.compressionPressureBar + (comb.peakPressureBar - comb.compressionPressureBar) * rise;
+      tempK = comb.startTempK + (comb.peakTempK - comb.startTempK) * rise;
     } else {
-      // Heat input scales the peak temperature; peak pressure follows the temperature ratio.
-      const heatPeakTemp = getPeakCombustionTempK(params.heatInputPct);
-      let peakPress = (35 + 98 * throttleFrac) * (heatPeakTemp / COMBUSTION.baselinePeakTempK);
-      // Combustion can never leave the gas below its compressed-charge pressure.
-      peakPress = Math.max(peakPress, pIntake * Math.pow(geo.compressionRatio, gamma) * 1.1);
-      let peakTemp = heatPeakTemp;
-
-      if (isLeanMix) {
-        peakPress *= 0.82;
-        peakTemp =
-          COMBUSTION.startTempK +
-          ((heatPeakTemp - COMBUSTION.startTempK) * (2650 - COMBUSTION.startTempK)) /
-            (COMBUSTION.baselinePeakTempK - COMBUSTION.startTempK);
-        faultNote = 'Lean Mixture (λ = 1.32): Slow flame velocity, scorching EGT';
-      }
-
-      if (isBlownGasket) {
-        peakPress *= 0.35;
-        faultNote = 'Blown Gasket: Combustion pressure escaping into coolant jacket';
-      }
-
-      if (isValveFloat) {
-        peakPress *= 0.6;
-      }
-
-      if (normDeg <= 375) {
-        const rise = (normDeg - 360) / 15;
-        pressure = (pIntake * Math.pow(geo.compressionRatio, gamma)) + Math.max(0, peakPress - 22) * rise;
-        tempK = 800 + (peakTemp - 800) * rise;
-      } else {
-        const expVolRatio = Math.max(V_c, volumeCc) / V_c;
-        pressure = peakPress * Math.pow(1 / expVolRatio, gamma);
-        tempK = peakTemp * Math.pow(1 / expVolRatio, gamma - 1);
-      }
+      // Expansion starts from the state at the end of heat release (no jump in P or T)
+      const vRef = calculateCylinderVolume((EXPANSION_REF_DEG * Math.PI) / 180, params);
+      const ratio = vRef / Math.max(vRef, volumeCc);
+      pressure = comb.peakPressureBar * Math.pow(ratio, expansionExponent);
+      tempK = comb.peakTempK * Math.pow(ratio, expansionExponent - 1);
     }
   } else {
     const exhProgress = (normDeg - 540) / 180;
@@ -285,78 +241,122 @@ export function calculateThermodynamics(
       tempK = 950 - 200 * (exhProgress / 0.2);
     } else {
       pressure = 1.15;
-      tempK = isLeanMix ? 1100 : 720;
+      tempK = 720;
     }
-
-    // Exhaust gas temperature scales with how hot the combustion was.
-    const exhaustHeatScale =
-      (getPeakCombustionTempK(params.heatInputPct) - 300) / (COMBUSTION.baselinePeakTempK - 300);
+    // Exhaust gas temperature scales with how hot the combustion was
+    const exhaustHeatScale = (comb.peakTempK - 300) / (COMBUSTION.baselinePeakTempK - 300);
     tempK = 300 + (tempK - 300) * exhaustHeatScale;
-
-    if (isCyl3Misfire) {
-      tempK = 340;
-    }
   }
 
-  const boreM = geo.boreMm / 1000;
-  const pistonAreaM2 = Math.PI * Math.pow(boreM / 2, 2);
-  const netPressurePa = (pressure - 1.013) * 1e5;
-  const pistonForceN = netPressurePa * pistonAreaM2;
-
-  const rM = geo.crankRadiusMm / 1000;
-  const lambda = geo.rodToCrankRatio;
-  const phiRad = (normDeg * Math.PI) / 180;
-
-  const underRad = Math.max(0.01, 1 - lambda * lambda * Math.sin(phiRad) * Math.sin(phiRad));
-  const armFactor = Math.sin(phiRad) + (lambda * Math.sin(2 * phiRad)) / (2 * Math.sqrt(underRad));
-  let torqueNm = pistonForceN * rM * armFactor;
-
-  if (isPreIgnition && normDeg >= 320 && normDeg < 360) {
-    torqueNm = -Math.abs(pistonForceN * rM * armFactor) * 2.5;
-  }
-
-  return {
-    pressureBar: Math.max(0.1, pressure),
-    tempKelvin: Math.max(280, tempK),
-    torqueNm,
-    faultNote,
-  };
+  return { pressureBar: Math.max(0.1, pressure), tempKelvin: Math.max(280, tempK) };
 }
 
+/** Everything about the loop that does not depend on the expansion exponent, computed once per setting. */
+function buildLoopCache(params: EngineParams) {
+  const stepDeg = 0.5;
+  const count = Math.round(720 / stepDeg) + 1;
+  const volumes: number[] = new Array(count);
+  const pressures: number[] = new Array(count);
+  const comb = getCombustionState(params);
+  const vRef = calculateCylinderVolume((EXPANSION_REF_DEG * Math.PI) / 180, params);
+  const expansionFlags: boolean[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const deg = i * stepDeg;
+    volumes[i] = calculateCylinderVolume((deg * Math.PI) / 180, params);
+    const inExpansion = deg > EXPANSION_REF_DEG && deg < 540;
+    expansionFlags[i] = inExpansion;
+    pressures[i] = inExpansion ? 0 : stageModel(deg % 720, volumes[i], params, 1).pressureBar;
+  }
+  return { count, volumes, pressures, expansionFlags, vRef, peakPressureBar: comb.peakPressureBar };
+}
+
+/** Area enclosed by the P-V loop in joules (1 bar x 1 cc = 0.1 J) for a given expansion exponent. */
+function loopWorkFromCache(cache: ReturnType<typeof buildLoopCache>, expansionExponent: number): number {
+  let work = 0;
+  let prevV = 0;
+  let prevP = 0;
+  for (let i = 0; i < cache.count; i++) {
+    const v = cache.volumes[i];
+    const p = cache.expansionFlags[i]
+      ? Math.max(0.1, cache.peakPressureBar * Math.pow(cache.vRef / Math.max(cache.vRef, v), expansionExponent))
+      : cache.pressures[i];
+    if (i > 0) work += ((p + prevP) / 2) * (v - prevV) * 0.1;
+    prevV = v;
+    prevP = p;
+  }
+  return work;
+}
+
+/**
+ * Expansion exponent n of the plotted cycle. It is solved so that the area enclosed by the P-V loop equals
+ * the net work W_net of the energy balance (W_net = eta x Q_in). Heat lost to the cylinder wall during
+ * expansion (the f_loss of the efficiency model) makes the pressure fall faster than the adiabatic value,
+ * so n comes out slightly above gamma.
+ */
+export function getExpansionExponent(params: EngineParams = DEFAULT_ENGINE_PARAMS): number {
+  const key = `${params.boreMm}|${params.strokeMm}|${params.heatInputPct}|${params.material}`;
+  const cached = expansionExponentCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const target = getCycleSummary(params).netWorkJ;
+  const cache = buildLoopCache(params);
+  let lo = 1.05; // flatter expansion = more work
+  let hi = 1.9; // steeper expansion = less work
+  let n: number;
+  if (loopWorkFromCache(cache, hi) >= target) n = hi;
+  else if (loopWorkFromCache(cache, lo) <= target) n = lo;
+  else {
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2;
+      if (loopWorkFromCache(cache, mid) > target) lo = mid;
+      else hi = mid;
+    }
+    n = (lo + hi) / 2;
+  }
+  if (expansionExponentCache.size > 400) expansionExponentCache.clear();
+  expansionExponentCache.set(key, n);
+  return n;
+}
+
+/**
+ * Gas pressure and temperature of one cylinder at one point of its 720-degree cycle.
+ *   Intake      (0-180)   constant pressure
+ *   Compression (180-360) polytropic: P = P_int (V_max/V)^gamma
+ *   Combustion  (360-375) constant volume heat release: P and T rise together (P/T constant)
+ *   Expansion   (375-540) polytropic: P = P_peak (V_ref/V)^n, n solved so the loop area equals W_net
+ *   Exhaust     (540-720) blow-down, then constant pressure
+ */
+export function calculateThermodynamics(
+  cylCycleDeg: number,
+  volumeCc: number,
+  params: EngineParams = DEFAULT_ENGINE_PARAMS
+): ThermoResult {
+  const normDeg = ((cylCycleDeg % 720) + 720) % 720;
+  return stageModel(normDeg, volumeCc, params, getExpansionExponent(params));
+}
+
+/** Net indicated work from integrating the plotted P-V loop (should equal W_net). */
+export function getLoopAreaJ(params: EngineParams = DEFAULT_ENGINE_PARAMS): number {
+  return loopWorkFromCache(buildLoopCache(params), getExpansionExponent(params));
+}
+
+export interface CyclePoint {
+  crankDeg: number;
+  volumeCc: number;
+  pressureBar: number;
+  tempKelvin: number;
+}
+
+/** One full cycle of cylinder 1, used for the P-V diagram. */
 export function generateReferenceOttoCycle(
-  throttle: number = 80,
-  activeFault: DiagnosticFaultType = 'none',
   params: EngineParams = DEFAULT_ENGINE_PARAMS,
-  stepDeg: number = 4
+  stepDeg: number = 2
 ): CyclePoint[] {
   const points: CyclePoint[] = [];
-  const geo = getDerivedGeometry(params);
-  const V_c = geo.clearanceVolumeCc;
-
-  for (let deg = 0; deg < 720; deg += stepDeg) {
-    const phiRad = (deg * Math.PI) / 180;
-    const r = geo.crankRadiusMm;
-    const l = geo.conRodLengthMm;
-    const lambda = r / l;
-    const sinPhi = Math.sin(phiRad);
-    const underRad = Math.max(0, 1 - lambda * lambda * sinPhi * sinPhi);
-    const dispMm = r * (1 - Math.cos(phiRad)) + l * (1 - Math.sqrt(underRad));
-    const volCc = V_c + (dispMm / 10) * geo.pistonAreaCm2;
-
-    const thermo = calculateThermodynamics(deg, volCc, 3000, throttle, activeFault, 1, params);
-
-    const T = thermo.tempKelvin;
-    const v = volCc;
-    const s = 1.0 * Math.log(T / 300) + 0.287 * Math.log(v / V_c);
-
-    points.push({
-      crankDeg: deg,
-      volumeCc: volCc,
-      pressureBar: thermo.pressureBar,
-      tempKelvin: thermo.tempKelvin,
-      entropy: s,
-    });
+  for (let deg = 0; deg <= 720; deg += stepDeg) {
+    const volCc = calculateCylinderVolume((deg * Math.PI) / 180, params);
+    const thermo = calculateThermodynamics(deg, volCc, params);
+    points.push({ crankDeg: deg, volumeCc: volCc, pressureBar: thermo.pressureBar, tempKelvin: thermo.tempKelvin });
   }
-
   return points;
 }

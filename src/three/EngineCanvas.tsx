@@ -2,145 +2,65 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { createEngineMaterials, EngineMaterialPalette, applyCylinderMaterial, applyThermalGlow } from './materials';
+import { createEngineMaterials, EngineMaterialPalette, applyCylinderMaterial, applyHeatMap } from './materials';
 import { V8Assembly } from './V8Assembly';
-import { I6Assembly } from './I6Assembly';
-import { Boxer4Assembly } from './Boxer4Assembly';
 import { FlowVisualizer } from './FlowVisualizer';
-import { CylinderTelemetry, ViewMode, SeeThroughMode, EngineId } from '../engine/types';
+import { CylinderTelemetry, ViewMode } from '../engine/types';
 import { ENGINE_COMPONENTS } from '../engine/componentSpecs';
-import { EngineParams, DEFAULT_ENGINE_PARAMS, CylinderMaterialId } from '../engine/engineParams';
-import { getWallThermalState } from '../engine/thermodynamics';
-import { Sparkles, Camera } from 'lucide-react';
+import { EngineParams, CylinderMaterialId } from '../engine/engineParams';
+import { getWallThermalState, WALL_MODEL } from '../engine/thermodynamics';
+import { Camera } from 'lucide-react';
 
 interface EngineCanvasProps {
-  engineId?: EngineId;
   telemetryList: CylinderTelemetry[];
-  throttlePercent: number;
   crankAngle: number;
   viewMode: ViewMode;
-  seeThroughMode: SeeThroughMode;
   explodedProgress: number;
-  selectedComponentId: string | null;
-  selectedCylinderId: number;
-  cameraPreset: string;
-  engineParams?: EngineParams;
-  onSelectComponent: (componentId: string | null) => void;
-  onSelectCylinder: (cylinderId: number) => void;
+  engineParams: EngineParams;
 }
 
+/** 3D view of the V8: scene, camera, lights, the engine itself, combustion effects and the heat map. */
 export const EngineCanvas: React.FC<EngineCanvasProps> = ({
-  engineId = 'v8_lexus',
   telemetryList,
-  throttlePercent,
   crankAngle,
   viewMode,
-  seeThroughMode,
   explodedProgress,
-  selectedComponentId,
-  selectedCylinderId,
-  cameraPreset,
-  engineParams = DEFAULT_ENGINE_PARAMS,
-  onSelectComponent: _onSelectComponent,
-  onSelectCylinder: _onSelectCylinder,
+  engineParams,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const assemblyRef = useRef<V8Assembly | I6Assembly | Boxer4Assembly | null>(null);
+  const assemblyRef = useRef<V8Assembly | null>(null);
   const visualizerRef = useRef<FlowVisualizer | null>(null);
   const materialsRef = useRef<EngineMaterialPalette | null>(null);
   const raycasterRef = useRef<THREE.Raycaster>(new THREE.Raycaster());
   const mouseRef = useRef<THREE.Vector2>(new THREE.Vector2());
 
-  // Interactive Hover Tooltip State
+  // Hover tooltip: name and material of the part under the mouse
   const [hoveredComponent, setHoveredComponent] = useState<{
-    id: string;
     name: string;
     category: string;
     material: string;
     tempK?: number;
   } | null>(null);
 
-  const latestProps = useRef({
-    telemetryList,
-    throttlePercent,
-    crankAngle,
-    viewMode,
-    seeThroughMode,
-    explodedProgress,
-    selectedComponentId,
-    selectedCylinderId,
-    engineParams,
-  });
-  latestProps.current = {
-    telemetryList,
-    throttlePercent,
-    crankAngle,
-    viewMode,
-    seeThroughMode,
-    explodedProgress,
-    selectedComponentId,
-    selectedCylinderId,
-    engineParams,
-  };
-  // Tracks which params object was last pushed into which assembly (re-applied after an assembly swap)
-  const appliedParamsRef = useRef<{ asm: unknown; params: EngineParams } | null>(null);
+  // The render loop reads the latest props from this ref (no re-subscribing every frame)
+  const latestProps = useRef({ telemetryList, crankAngle, viewMode, explodedProgress, engineParams });
+  latestProps.current = { telemetryList, crankAngle, viewMode, explodedProgress, engineParams };
+  const appliedParamsRef = useRef<EngineParams | null>(null);
   const appliedMaterialRef = useRef<CylinderMaterialId | null>(null);
 
-  // Camera preset handler
-  useEffect(() => {
-    if (!cameraRef.current || !controlsRef.current) return;
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-
-    switch (cameraPreset) {
-      case 'isometric':
-        cam.position.set(13, 10, 16);
-        ctrl.target.set(0, 3, 0);
-        break;
-      case 'front':
-        cam.position.set(0, 4, 20);
-        ctrl.target.set(0, 3, 0);
-        break;
-      case 'side_bank1':
-        cam.position.set(-18, 6, 0);
-        ctrl.target.set(0, 3, 0);
-        break;
-      case 'side_bank2':
-        cam.position.set(18, 6, 0);
-        ctrl.target.set(0, 3, 0);
-        break;
-      case 'top':
-        cam.position.set(0, 22, 1);
-        ctrl.target.set(0, 2, 0);
-        break;
-      case 'crankshaft':
-        cam.position.set(0, -3, 14);
-        ctrl.target.set(0, 0, 0);
-        break;
-      case 'cyl1':
-        cam.position.set(-7, 7, 7);
-        ctrl.target.set(-2, 4, 5);
-        break;
-    }
-    ctrl.update();
-  }, [cameraPreset]);
-
-  // High-Resolution Screenshot Capture
+  // Save the current 3D view as a PNG (used for the figures in the technical binder)
   const handleCaptureScreenshot = useCallback(() => {
     if (!rendererRef.current || !sceneRef.current || !cameraRef.current) return;
     rendererRef.current.render(sceneRef.current, cameraRef.current);
-    const dataUrl = rendererRef.current.domElement.toDataURL('image/png');
     const link = document.createElement('a');
-    link.download = `3D_V8_Engine_Lab_${Date.now()}.png`;
-    link.href = dataUrl;
+    link.download = `Physics_Engine_Lab_${Date.now()}.png`;
+    link.href = rendererRef.current.domElement.toDataURL('image/png');
     link.click();
   }, []);
 
-  // Setup Three.js Scene, Camera, Renderer, IBL Environment, and Controls
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -197,7 +117,6 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     controls.maxDistance = 45;
     controls.target.set(0, 3, 0);
     controls.maxPolarAngle = Math.PI * 0.95;
-    controlsRef.current = controls;
 
     // Studio Lighting
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -241,22 +160,15 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     grid.position.y = -4.49;
     scene.add(grid);
 
-    // Initialize Procedural Materials, Active Engine Assembly, and Flow Visualizer
+    // Procedural materials, the V8 and the combustion effects
     const materials = createEngineMaterials();
     materialsRef.current = materials;
 
-    let initialAssembly: V8Assembly | I6Assembly | Boxer4Assembly;
-    if (engineId === 'i6_bmw') {
-      initialAssembly = new I6Assembly(materials);
-    } else if (engineId === 'boxer4_subaru') {
-      initialAssembly = new Boxer4Assembly(materials);
-    } else {
-      initialAssembly = new V8Assembly(materials);
-    }
-    assemblyRef.current = initialAssembly;
-    scene.add(initialAssembly.root);
+    const assembly = new V8Assembly(materials);
+    assemblyRef.current = assembly;
+    scene.add(assembly.root);
 
-    const visualizer = new FlowVisualizer(engineId);
+    const visualizer = new FlowVisualizer();
     visualizerRef.current = visualizer;
     scene.add(visualizer.root);
 
@@ -299,7 +211,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
-    // Mouse Pointer Move Handler (Raycasting for Interactive Hover Tooltip)
+    // Hover tooltip (raycast against the engine meshes)
     const handlePointerMove = (e: MouseEvent) => {
       if (!container || !cameraRef.current || !assemblyRef.current) return;
       const rect = container.getBoundingClientRect();
@@ -314,16 +226,12 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
         while (current && !current.userData?.componentId && current.parent) {
           current = current.parent;
         }
-
         if (current && current.userData?.componentId) {
-          const compId = current.userData.componentId as string;
-          const spec = ENGINE_COMPONENTS[compId];
+          const spec = ENGINE_COMPONENTS[current.userData.componentId as string];
           const cylId = current.userData.cylId as number | undefined;
           const cylTelem = cylId ? latestProps.current.telemetryList.find((c) => c.id === cylId) : undefined;
-
           if (spec) {
             setHoveredComponent({
-              id: compId,
               name: cylId ? `${spec.name} (Cyl #${cylId})` : spec.name,
               category: spec.category,
               material: spec.material,
@@ -337,13 +245,12 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     };
     container.addEventListener('mousemove', handlePointerMove);
 
-    // 60 FPS Render Loop
+    // Render loop
     let animId: number;
     const animate = () => {
       animId = requestAnimationFrame(animate);
       controls.update();
 
-      // Atomic Resize Execution: buffer is resized and immediately rendered in the same JS frame
       if (pendingResize) {
         lastW = targetW;
         lastH = targetH;
@@ -354,44 +261,42 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
       }
 
       const p = latestProps.current;
-      if (assemblyRef.current && visualizerRef.current) {
-        const isCutaway = p.viewMode === 'cutaway';
-        const showKinetic = p.viewMode === 'kinetic';
+      const palette = materialsRef.current;
+      const asm = assemblyRef.current;
+      const viz = visualizerRef.current;
+      if (asm && viz && palette) {
+        // Control 3: re-skin block / pistons / sleeves when the material changes
+        if (appliedMaterialRef.current !== p.engineParams.material) {
+          applyCylinderMaterial(palette, p.engineParams.material);
+          appliedMaterialRef.current = p.engineParams.material;
+        }
+        // Wall-temperature heat map: blue at coolant temperature, red at the material limit
+        const wall = getWallThermalState(p.engineParams);
+        applyHeatMap(
+          palette,
+          (wall.wallTempK - WALL_MODEL.coolantTempK) / (wall.maxServiceTempK - WALL_MODEL.coolantTempK)
+        );
 
-        // Cylinder material: re-skin the shared palette when the selection changes; overheat glow follows wall temperature.
-        const palette = materialsRef.current;
-        if (palette) {
-          if (appliedMaterialRef.current !== p.engineParams.material) {
-            applyCylinderMaterial(palette, p.engineParams.material);
-            appliedMaterialRef.current = p.engineParams.material;
-          }
-          const wall = getWallThermalState(p.throttlePercent, p.engineParams);
-          applyThermalGlow(palette, (wall.wallTempK - wall.maxServiceTempK) / 150);
+        // Control 2: push bore / stroke into the meshes only when they changed (no rebuild)
+        if (appliedParamsRef.current !== p.engineParams) {
+          asm.setEngineParams(p.engineParams);
+          appliedParamsRef.current = p.engineParams;
         }
 
-        // Live displacement: push bore / stroke into the V8 meshes only when they changed (no rebuild).
-        const asm = assemblyRef.current;
-        if (asm instanceof V8Assembly) {
-          const applied = appliedParamsRef.current;
-          if (!applied || applied.asm !== asm || applied.params !== p.engineParams) {
-            asm.setEngineParams(p.engineParams);
-            appliedParamsRef.current = { asm, params: p.engineParams };
-          }
-        }
-
-        assemblyRef.current.updateKinematics(
+        asm.updateKinematics(
           p.telemetryList,
-          p.throttlePercent,
+          100,
           p.explodedProgress,
-          p.seeThroughMode,
-          isCutaway,
-          p.selectedComponentId,
-          p.selectedCylinderId,
+          'translucent',
+          p.viewMode === 'cutaway',
+          null,
+          null,
           p.crankAngle
         );
 
-        visualizerRef.current.setHeatInput(p.engineParams.heatInputPct);
-        visualizerRef.current.update(p.telemetryList, showKinetic);
+        // Control 1: flame colour / brightness follow heat input
+        viz.setHeatInput(p.engineParams.heatInputPct);
+        viz.update(p.telemetryList);
       }
 
       renderer.render(scene, camera);
@@ -413,72 +318,36 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     };
   }, []);
 
-  // Hot-swap Engine Assembly and Flow Visualizer when engineId changes
-  useEffect(() => {
-    if (!sceneRef.current || !materialsRef.current) return;
-    const scene = sceneRef.current;
-
-    if (assemblyRef.current) {
-      scene.remove(assemblyRef.current.root);
-    }
-
-    let newAssembly: V8Assembly | I6Assembly | Boxer4Assembly;
-    if (engineId === 'i6_bmw') {
-      newAssembly = new I6Assembly(materialsRef.current);
-    } else if (engineId === 'boxer4_subaru') {
-      newAssembly = new Boxer4Assembly(materialsRef.current);
-    } else {
-      newAssembly = new V8Assembly(materialsRef.current);
-    }
-    assemblyRef.current = newAssembly;
-    scene.add(newAssembly.root);
-
-    if (visualizerRef.current) {
-      visualizerRef.current.setEngine(engineId);
-    }
-  }, [engineId]);
-
   return (
     <div className="relative w-full h-full overflow-hidden">
-      <div
-        ref={containerRef}
-        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing overflow-hidden"
-      />
+      <div ref={containerRef} className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing overflow-hidden" />
 
-      {/* Floating Holographic 3D Component Hover Badge */}
+      {/* Hover badge: what is this part? */}
       {hoveredComponent && (
-        <div className="absolute top-4 left-4 z-10 pointer-events-none bg-slate-900/90 backdrop-blur-md border border-sky-500/50 rounded-lg p-2.5 shadow-2xl shadow-sky-500/10 animate-in fade-in duration-150 flex items-start gap-2.5 max-w-xs text-xs font-sans">
-          <div className="w-7 h-7 rounded-md bg-sky-950 border border-sky-600 flex items-center justify-center text-sky-400 shrink-0 mt-0.5">
-            <Sparkles className="w-3.5 h-3.5" />
-          </div>
-          <div>
-            <span className="font-mono text-[9px] text-sky-400 uppercase tracking-wider block">
-              {hoveredComponent.category}
+        <div className="absolute top-3 left-3 z-10 pointer-events-none bg-slate-900/90 border border-sky-500/50 rounded-lg p-2.5 shadow-xl max-w-xs text-xs font-sans">
+          <span className="font-mono text-[9px] text-sky-400 uppercase tracking-wider block">{hoveredComponent.category}</span>
+          <span className="font-bold text-white block mt-0.5">{hoveredComponent.name}</span>
+          <span className="text-[10px] text-slate-400 block mt-0.5">{hoveredComponent.material}</span>
+          {hoveredComponent.tempK !== undefined && (
+            <span className="text-[10px] font-mono text-amber-400 font-semibold block mt-0.5">
+              Gas temperature: {(hoveredComponent.tempK - 273.15).toFixed(0)} °C
             </span>
-            <span className="font-bold text-white text-xs block mt-0.5">
-              {hoveredComponent.name}
-            </span>
-            <span className="text-[10px] text-slate-400 block mt-0.5">
-              {hoveredComponent.material}
-            </span>
-            {hoveredComponent.tempK !== undefined && (
-              <span className="text-[10px] font-mono text-amber-400 font-semibold block mt-0.5">
-                Chamber Temp: {(hoveredComponent.tempK - 273.15).toFixed(0)} °C
-              </span>
-            )}
-          </div>
+          )}
         </div>
       )}
 
-      {/* Screenshot Camera Button */}
       <button
         onClick={handleCaptureScreenshot}
-        className="absolute bottom-4 left-[236px] z-10 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 rounded-lg p-2 shadow-lg backdrop-blur-md transition flex items-center gap-1.5 text-xs font-sans"
-        title="Capture High-Res Viewport Screenshot (PNG)"
+        className="absolute bottom-3 right-3 z-10 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 rounded-lg px-2.5 py-1.5 shadow-lg flex items-center gap-1.5 text-xs font-sans"
+        title="Save the current 3D view as a PNG image"
       >
         <Camera className="w-4 h-4 text-sky-400" />
-        <span className="hidden sm:inline">Snapshot</span>
+        Save image
       </button>
+
+      <div className="absolute bottom-3 left-3 z-10 pointer-events-none text-[10px] text-slate-500 font-sans">
+        Drag to rotate · scroll to zoom
+      </div>
     </div>
   );
 };
