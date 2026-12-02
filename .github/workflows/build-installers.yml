@@ -59,7 +59,7 @@ jobs:
 
       - name: Add Google Maven mirror fallback
         run: |
-          sed -i 's/mavenCentral()/maven { url "https:\/\/://googleapis.com\/maven2\/" }\n        mavenCentral()/g' android/build.gradle
+          node -e "const fs = require('fs'); const p = 'android/build.gradle'; fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/mavenCentral\(\)/g, 'maven { url \"https://googleapis.com\" }\n        mavenCentral()'));"
 
       - name: Build debug APK
         working-directory: android
