@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { Play, Pause, RotateCcw } from 'lucide-react';
 import {
   EngineParams,
@@ -41,6 +41,67 @@ interface ControlPanelProps {
 type SliderTone = 'rose' | 'warm' | 'accent';
 const TONE_VAR: Record<SliderTone, string> = { rose: '--c-rose', warm: '--c-warm', accent: '--c-accent' };
 
+/**
+ * Number box that sits next to a slider. Type an exact value and press Enter (or leave the box)
+ * to apply it. Out-of-range values are clamped, Escape cancels, and invalid text is ignored.
+ */
+const NumberField: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  decimals: number;
+  unit: string;
+  onCommit: (v: number) => void;
+  valueClass: string;
+}> = ({ label, value, min, max, decimals, unit, onCommit, valueClass }) => {
+  const shown = value.toFixed(decimals);
+  const [draft, setDraft] = useState<string | null>(null);
+
+  // Drop any half-typed text if the value is changed from elsewhere (slider, reset button)
+  useEffect(() => {
+    setDraft(null);
+  }, [shown]);
+
+  const commit = () => {
+    if (draft === null) return;
+    const parsed = parseFloat(draft.replace(',', '.'));
+    setDraft(null);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.min(max, Math.max(min, parsed));
+    const factor = Math.pow(10, decimals);
+    onCommit(Math.round(clamped * factor) / factor);
+  };
+
+  return (
+    <span className="flex items-baseline gap-1 shrink-0">
+      <input
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        aria-label={`${label}, type an exact value (${min} to ${max} ${unit})`}
+        value={draft ?? shown}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commit();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(null);
+            e.currentTarget.blur();
+          }
+        }}
+        className={`w-[4.75rem] text-right text-sm font-bold font-mono bg-raised border border-line-strong rounded-md px-1.5 py-0.5 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent ${valueClass}`}
+      />
+      <span aria-hidden="true" className="text-xs font-mono text-fg-muted w-6">
+        {unit}
+      </span>
+    </span>
+  );
+};
+
 const Slider: React.FC<{
   label: string;
   valueText: string;
@@ -53,18 +114,46 @@ const Slider: React.FC<{
   valueClass?: string;
   minText?: string;
   maxText?: string;
-}> = ({ label, valueText, min, max, step, value, onChange, tone, valueClass = 'text-fg', minText, maxText }) => {
+  /** Unit shown beside the number box */
+  unit: string;
+  /** Digits kept when a value is typed (and shown in the box) */
+  decimals?: number;
+  /** Multiplier from the slider's value to the number shown in the box (e.g. 100 for a 0-1 fraction shown as %) */
+  displayFactor?: number;
+}> = ({
+  label,
+  valueText,
+  min,
+  max,
+  step,
+  value,
+  onChange,
+  tone,
+  valueClass = 'text-fg',
+  minText,
+  maxText,
+  unit,
+  decimals = 0,
+  displayFactor = 1,
+}) => {
   const id = useId();
   const fill = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   return (
     <div>
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <label htmlFor={id} className="text-[13px] text-fg-soft">
           {label}
         </label>
-        <span aria-hidden="true" className={`text-sm font-bold font-mono ${valueClass}`}>
-          {valueText}
-        </span>
+        <NumberField
+          label={label}
+          value={value * displayFactor}
+          min={min * displayFactor}
+          max={max * displayFactor}
+          decimals={decimals}
+          unit={unit}
+          onCommit={(v) => onChange(v / displayFactor)}
+          valueClass={valueClass}
+        />
       </div>
       <input
         id={id}
@@ -165,6 +254,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           step={RPM_RANGE.step}
           value={p.rpm}
           onChange={p.onChangeRpm}
+          unit="rpm"
           tone="rose"
           minText={`${RPM_RANGE.min}`}
           maxText={`${RPM_RANGE.max}`}
@@ -199,6 +289,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           step={L.heatInputPct.step}
           value={p.params.heatInputPct}
           onChange={(v) => p.onChangeParams({ heatInputPct: v })}
+          unit="%"
           tone="warm"
           valueClass="text-warm"
           minText={`${L.heatInputPct.min}%`}
@@ -223,6 +314,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           step={L.displacementL.step}
           value={Math.min(L.displacementL.max, Math.max(L.displacementL.min, dispL))}
           onChange={(v) => p.onChangeParams(withDisplacement(p.params, v))}
+          unit="L"
+          decimals={2}
           tone="accent"
           valueClass="text-accent"
           minText={`${L.displacementL.min} L`}
@@ -287,6 +380,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
             step={0.05}
             value={p.explodeAmount}
             onChange={p.onChangeExplodeAmount}
+            unit="%"
+            displayFactor={100}
             tone="accent"
           />
         )}

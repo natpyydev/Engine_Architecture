@@ -1,0 +1,15 @@
+[package]
+name = "physics-engine-lab"
+version = "1.0.0"
+description = "Physics Engine Lab: interactive 3D four-stroke V8 simulator"
+edition = "2021"
+
+[lib]
+name = "physics_engine_lab_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
