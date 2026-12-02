@@ -1,13 +1,29 @@
 <!DOCTYPE html>
-<html lang="en" class="w-full h-full overflow-hidden">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230ea5e9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6'/></svg>" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <!-- Pinch-zoom stays enabled (accessibility); viewport-fit=cover lets the layout use notched screens safely -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#020617" />
     <title>Physics Engine Lab | Four-Stroke V8 Kinematics & Thermodynamics Simulator</title>
+    <!-- Apply the saved theme before first paint so there is no flash (default: dark) -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('physics-engine-lab-theme');
+          if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+          if (t === 'light') {
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', '#ffffff');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="w-full h-full bg-[#07090e] text-slate-100 antialiased overflow-hidden select-none m-0 p-0 fixed inset-0">
-    <div id="root" class="w-full h-full overflow-hidden flex flex-col"></div>
+  <body class="bg-app text-fg antialiased">
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

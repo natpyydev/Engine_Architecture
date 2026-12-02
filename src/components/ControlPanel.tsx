@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Play, Pause, RotateCcw } from 'lucide-react';
 import {
   EngineParams,
@@ -21,6 +21,8 @@ export const ANIMATION_SPEEDS: { label: string; factor: number }[] = [
 ];
 
 interface ControlPanelProps {
+  /** Extra classes from the layout (used to show/hide the panel on small screens) */
+  className?: string;
   params: EngineParams;
   onChangeParams: (patch: Partial<EngineParams>) => void;
   rpm: number;
@@ -36,6 +38,9 @@ interface ControlPanelProps {
   onResetAll: () => void;
 }
 
+type SliderTone = 'rose' | 'warm' | 'accent';
+const TONE_VAR: Record<SliderTone, string> = { rose: '--c-rose', warm: '--c-warm', accent: '--c-accent' };
+
 const Slider: React.FC<{
   label: string;
   valueText: string;
@@ -44,33 +49,44 @@ const Slider: React.FC<{
   step: number;
   value: number;
   onChange: (v: number) => void;
-  accent: string;
+  tone: SliderTone;
   valueClass?: string;
   minText?: string;
   maxText?: string;
-}> = ({ label, valueText, min, max, step, value, onChange, accent, valueClass = 'text-white', minText, maxText }) => (
-  <div>
-    <div className="flex items-baseline justify-between mb-1.5">
-      <span className="text-[12px] text-slate-300">{label}</span>
-      <span className={`text-sm font-bold font-mono ${valueClass}`}>{valueText}</span>
-    </div>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onChange={(e) => onChange(parseFloat(e.target.value))}
-      className={`w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer ${accent}`}
-    />
-    {(minText || maxText) && (
-      <div className="flex justify-between text-[10px] text-slate-500 font-mono mt-1">
-        <span>{minText}</span>
-        <span>{maxText}</span>
+}> = ({ label, valueText, min, max, step, value, onChange, tone, valueClass = 'text-fg', minText, maxText }) => {
+  const id = useId();
+  const fill = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-2">
+        <label htmlFor={id} className="text-[13px] text-fg-soft">
+          {label}
+        </label>
+        <span aria-hidden="true" className={`text-sm font-bold font-mono ${valueClass}`}>
+          {valueText}
+        </span>
       </div>
-    )}
-  </div>
-);
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        aria-valuetext={valueText}
+        className="lab-range"
+        style={{ '--fill': `${fill}%`, '--range-color': `rgb(var(${TONE_VAR[tone]}))` } as React.CSSProperties}
+      />
+      {(minText || maxText) && (
+        <div aria-hidden="true" className="flex justify-between text-[11px] text-fg-faint font-mono -mt-0.5">
+          <span>{minText}</span>
+          <span>{maxText}</span>
+        </div>
+      )}
+    </div>
+  );
+};
 
 const Section: React.FC<{ tag?: string; title: string; subtitle?: string; children: React.ReactNode }> = ({
   tag,
@@ -78,26 +94,29 @@ const Section: React.FC<{ tag?: string; title: string; subtitle?: string; childr
   subtitle,
   children,
 }) => (
-  <section className="px-4 py-3.5 border-b border-slate-800">
+  <section className="px-4 py-3.5 border-b border-line">
     <div className="mb-2.5">
-      {tag && <div className="text-[10px] font-bold uppercase tracking-widest text-sky-400">{tag}</div>}
-      <h2 className="text-[13px] font-bold text-white">{title}</h2>
-      {subtitle && <p className="text-[11px] text-slate-400 leading-snug mt-0.5">{subtitle}</p>}
+      {tag && <div className="text-[11px] font-bold uppercase tracking-widest text-accent">{tag}</div>}
+      <h2 className="text-sm font-bold text-fg">{title}</h2>
+      {subtitle && <p className="text-xs text-fg-muted leading-snug mt-0.5">{subtitle}</p>}
     </div>
     <div className="space-y-3">{children}</div>
   </section>
 );
 
 const Segmented: React.FC<{
+  label: string;
   options: { label: string; active: boolean; onClick: () => void }[];
-}> = ({ options }) => (
-  <div className="flex rounded-lg overflow-hidden border border-slate-700">
+}> = ({ label, options }) => (
+  <div role="group" aria-label={label} className="flex rounded-lg overflow-hidden border border-line-strong">
     {options.map((o) => (
       <button
         key={o.label}
+        type="button"
         onClick={o.onClick}
-        className={`flex-1 py-1.5 text-[11px] font-semibold transition ${
-          o.active ? 'bg-sky-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800'
+        aria-pressed={o.active}
+        className={`flex-1 min-h-[44px] lg:min-h-[36px] px-1 text-xs font-semibold transition ${
+          o.active ? 'bg-brand text-white' : 'bg-raised text-fg-muted hover:text-fg hover:bg-raised-hover'
         }`}
       >
         {o.label}
@@ -120,18 +139,22 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
     p.params.material === DEFAULT_ENGINE_PARAMS.material;
 
   return (
-    <aside className="w-80 shrink-0 h-full overflow-y-auto bg-slate-950 border-r border-slate-800">
+    <aside
+      aria-label="Controls"
+      className={`${p.className ?? ''} flex-1 min-h-0 overflow-y-auto bg-panel pb-[env(safe-area-inset-bottom)] lg:flex-none lg:h-full lg:w-72 xl:w-80 lg:shrink-0 lg:order-1 lg:border-r lg:border-line`}
+    >
       {/* Engine */}
       <Section title="Engine" subtitle="Full-load (wide-open throttle) operation of the 8 cylinders.">
         <button
+          type="button"
           onClick={p.onTogglePlaying}
-          className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-lg font-bold text-sm border transition ${
+          className={`w-full flex items-center justify-center gap-2 min-h-[44px] rounded-lg font-bold text-sm border transition ${
             p.playing
-              ? 'bg-slate-800 border-slate-600 text-white hover:bg-slate-700'
-              : 'bg-emerald-600 border-emerald-400 text-white hover:bg-emerald-500'
+              ? 'bg-raised-hover border-line-strong text-fg hover:bg-line-strong/40'
+              : 'bg-emerald-700 border-emerald-500 text-white hover:bg-emerald-600'
           }`}
         >
-          {p.playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+          {p.playing ? <Pause className="w-4 h-4" aria-hidden="true" /> : <Play className="w-4 h-4" aria-hidden="true" />}
           {p.playing ? 'Pause animation' : 'Play animation'}
         </button>
         <Slider
@@ -142,20 +165,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           step={RPM_RANGE.step}
           value={p.rpm}
           onChange={p.onChangeRpm}
-          accent="accent-rose-500"
+          tone="rose"
           minText={`${RPM_RANGE.min}`}
           maxText={`${RPM_RANGE.max}`}
         />
         <div>
-          <div className="text-[12px] text-slate-300 mb-1.5">Animation speed (slow motion)</div>
+          <div id="anim-speed-label" className="text-[13px] text-fg-soft mb-1.5">Animation speed (slow motion)</div>
           <Segmented
+            label="Animation speed"
             options={ANIMATION_SPEEDS.map((s) => ({
               label: s.label,
               active: p.animationFactor === s.factor,
               onClick: () => p.onChangeAnimationFactor(s.factor),
             }))}
           />
-          <p className="text-[10px] text-slate-500 mt-1">
+          <p className="text-[11px] text-fg-muted mt-1.5 leading-snug">
             Engine speed sets power and fuel use. The animation is slowed so you can watch the four strokes.
           </p>
         </div>
@@ -175,13 +199,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           step={L.heatInputPct.step}
           value={p.params.heatInputPct}
           onChange={(v) => p.onChangeParams({ heatInputPct: v })}
-          accent="accent-amber-500"
-          valueClass="text-amber-400"
+          tone="warm"
+          valueClass="text-warm"
           minText={`${L.heatInputPct.min}%`}
           maxText={`${L.heatInputPct.max}%`}
         />
-        <div className="text-[12px] text-slate-300">
-          Q<sub>in</sub> = <span className="font-mono font-bold text-white">{summary.qInJ.toFixed(0)} J</span> per cylinder per cycle
+        <div className="text-[13px] text-fg-soft">
+          Q<sub>in</sub> = <span className="font-mono font-bold text-fg">{summary.qInJ.toFixed(0)} J</span> per cylinder per cycle
         </div>
       </Section>
 
@@ -199,18 +223,18 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           step={L.displacementL.step}
           value={Math.min(L.displacementL.max, Math.max(L.displacementL.min, dispL))}
           onChange={(v) => p.onChangeParams(withDisplacement(p.params, v))}
-          accent="accent-sky-500"
-          valueClass="text-sky-400"
+          tone="accent"
+          valueClass="text-accent"
           minText={`${L.displacementL.min} L`}
           maxText={`${L.displacementL.max} L`}
         />
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
-          <span className="text-slate-400">Bore</span>
-          <span className="text-right font-mono text-white">{p.params.boreMm.toFixed(1)} mm</span>
-          <span className="text-slate-400">Stroke (piston travel)</span>
-          <span className="text-right font-mono text-white">{p.params.strokeMm.toFixed(1)} mm</span>
-          <span className="text-slate-400">Volume per cylinder</span>
-          <span className="text-right font-mono text-white">{geo.displacementPerCylCc.toFixed(0)} cc</span>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[13px]">
+          <span className="text-fg-muted">Bore</span>
+          <span className="text-right font-mono text-fg">{p.params.boreMm.toFixed(1)} mm</span>
+          <span className="text-fg-muted">Stroke (piston travel)</span>
+          <span className="text-right font-mono text-fg">{p.params.strokeMm.toFixed(1)} mm</span>
+          <span className="text-fg-muted">Volume per cylinder</span>
+          <span className="text-right font-mono text-fg">{geo.displacementPerCylCc.toFixed(0)} cc</span>
         </div>
       </Section>
 
@@ -223,7 +247,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
         <select
           value={p.params.material}
           onChange={(e) => p.onChangeParams({ material: e.target.value as CylinderMaterialId })}
-          className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500 cursor-pointer"
+          className="w-full min-h-[44px] bg-raised border border-line-strong rounded-lg px-3 py-2 text-base lg:text-sm text-fg cursor-pointer"
           aria-label="Cylinder material"
         >
           {CYLINDER_MATERIAL_ORDER.map((id) => (
@@ -232,21 +256,22 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
             </option>
           ))}
         </select>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
-          <span className="text-slate-400">Conductivity k</span>
-          <span className="text-right font-mono text-white">{material.conductivityWmK} W/m·K</span>
-          <span className="text-slate-400">Max wall temperature</span>
-          <span className="text-right font-mono text-white">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[13px]">
+          <span className="text-fg-muted">Conductivity k</span>
+          <span className="text-right font-mono text-fg">{material.conductivityWmK} W/m·K</span>
+          <span className="text-fg-muted">Max wall temperature</span>
+          <span className="text-right font-mono text-fg">
             {material.maxServiceTempK} K ({(material.maxServiceTempK - 273.15).toFixed(0)} °C)
           </span>
-          <span className="text-slate-400">Expansion α</span>
-          <span className="text-right font-mono text-white">{(material.expansionPerK * 1e6).toFixed(1)} ×10⁻⁶ /K</span>
+          <span className="text-fg-muted">Expansion α</span>
+          <span className="text-right font-mono text-fg">{(material.expansionPerK * 1e6).toFixed(1)} ×10⁻⁶ /K</span>
         </div>
       </Section>
 
       {/* View */}
       <Section title="3D view">
         <Segmented
+          label="3D view mode"
           options={[
             { label: 'Normal', active: p.viewMode === 'normal', onClick: () => p.onChangeViewMode('normal') },
             { label: 'Cutaway', active: p.viewMode === 'cutaway', onClick: () => p.onChangeViewMode('cutaway') },
@@ -262,18 +287,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
             step={0.05}
             value={p.explodeAmount}
             onChange={p.onChangeExplodeAmount}
-            accent="accent-sky-400"
+            tone="accent"
           />
         )}
       </Section>
 
       <div className="p-4">
         <button
+          type="button"
           onClick={p.onResetAll}
           disabled={isDefault && p.rpm === 3000}
-          className="w-full flex items-center justify-center gap-2 py-2 rounded-lg border border-slate-600 text-sm text-slate-200 hover:text-white hover:bg-slate-800 disabled:opacity-40 disabled:hover:bg-transparent transition"
+          className="w-full flex items-center justify-center gap-2 min-h-[44px] rounded-lg border border-line-strong text-sm text-fg-soft hover:text-fg hover:bg-raised-hover disabled:opacity-50 disabled:hover:bg-transparent transition"
         >
-          <RotateCcw className="w-4 h-4" />
+          <RotateCcw className="w-4 h-4" aria-hidden="true" />
           Reset everything to baseline
         </button>
       </div>

@@ -10,6 +10,23 @@ import { ENGINE_COMPONENTS } from '../engine/componentSpecs';
 import { EngineParams, CylinderMaterialId } from '../engine/engineParams';
 import { getWallThermalState, WALL_MODEL } from '../engine/thermodynamics';
 import { Camera } from 'lucide-react';
+import { Theme } from '../theme';
+
+/** Scene colours per UI theme (the 3D scene follows the dark/light switch). */
+const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; floorOpacity: number; exposure: number }> = {
+  dark: { bg: 0x06080d, grid: 0x334155, gridFaint: 0x0f172a, floorOpacity: 0.35, exposure: 1.2 },
+  light: { bg: 0xe9eef5, grid: 0x94a3b8, gridFaint: 0xcbd5e1, floorOpacity: 0.18, exposure: 1.05 },
+};
+
+/** Keep the engine fully in frame on narrow (portrait) canvases by widening the vertical field of view. */
+const BASE_FOV = 45;
+const MIN_HORIZONTAL_ASPECT = 1.15;
+function fovForAspect(aspect: number): number {
+  if (aspect >= MIN_HORIZONTAL_ASPECT) return BASE_FOV;
+  const half = Math.tan((BASE_FOV * Math.PI) / 360);
+  const fov = (2 * Math.atan((half * MIN_HORIZONTAL_ASPECT) / Math.max(0.3, aspect)) * 180) / Math.PI;
+  return Math.min(fov, 95);
+}
 
 interface EngineCanvasProps {
   telemetryList: CylinderTelemetry[];
@@ -17,6 +34,7 @@ interface EngineCanvasProps {
   viewMode: ViewMode;
   explodedProgress: number;
   engineParams: EngineParams;
+  theme?: Theme;
 }
 
 /** 3D view of the V8: scene, camera, lights, the engine itself, combustion effects and the heat map. */
@@ -26,6 +44,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
   viewMode,
   explodedProgress,
   engineParams,
+  theme = 'dark',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -36,6 +55,10 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
   const materialsRef = useRef<EngineMaterialPalette | null>(null);
   const raycasterRef = useRef<THREE.Raycaster>(new THREE.Raycaster());
   const mouseRef = useRef<THREE.Vector2>(new THREE.Vector2());
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const floorMatRef = useRef<THREE.ShadowMaterial | null>(null);
+  const themeRef = useRef<Theme>(theme);
+  themeRef.current = theme;
 
   // Hover tooltip: name and material of the part under the mouse
   const [hoveredComponent, setHoveredComponent] = useState<{
@@ -68,8 +91,9 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     // Scene
     const scene = new THREE.Scene();
     sceneRef.current = scene;
-    scene.background = new THREE.Color(0x06080d);
-    scene.fog = new THREE.FogExp2(0x06080d, 0.016);
+    const initial = SCENE_THEME[themeRef.current];
+    scene.background = new THREE.Color(initial.bg);
+    scene.fog = new THREE.FogExp2(initial.bg, 0.006);
 
     // Camera
     const camera = new THREE.PerspectiveCamera(
@@ -78,7 +102,10 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
       0.1,
       100
     );
-    camera.position.set(13, 10, 16);
+    camera.fov = fovForAspect(container.clientWidth / Math.max(1, container.clientHeight));
+    camera.updateProjectionMatrix();
+    // The model is ~25 x 20 x 27 units: start far enough back to show all of it (also in the exploded view)
+    camera.position.set(23, 21, 29);
     cameraRef.current = camera;
 
     // Renderer with Soft Shadows and High Dynamic Range Exposure
@@ -97,7 +124,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.2;
+    renderer.toneMappingExposure = initial.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
@@ -114,7 +141,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
     controls.minDistance = 3.5;
-    controls.maxDistance = 45;
+    controls.maxDistance = 80;
     controls.target.set(0, 3, 0);
     controls.maxPolarAngle = Math.PI * 0.95;
 
@@ -149,15 +176,17 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
 
     // Reflective Metallic Ground Grid & Shadow Receiver
     const floorGeo = new THREE.PlaneGeometry(60, 60);
-    const floorMat = new THREE.ShadowMaterial({ opacity: 0.35 });
+    const floorMat = new THREE.ShadowMaterial({ opacity: initial.floorOpacity });
+    floorMatRef.current = floorMat;
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -4.5;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const grid = new THREE.GridHelper(36, 36, 0x334155, 0x0f172a);
+    const grid = new THREE.GridHelper(36, 36, initial.grid, initial.gridFaint);
     grid.position.y = -4.49;
+    gridRef.current = grid;
     scene.add(grid);
 
     // Procedural materials, the V8 and the combustion effects
@@ -255,6 +284,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
         lastW = targetW;
         lastH = targetH;
         camera.aspect = targetW / targetH;
+        camera.fov = fovForAspect(camera.aspect);
         camera.updateProjectionMatrix();
         renderer.setSize(targetW, targetH, false);
         pendingResize = false;
@@ -318,18 +348,41 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     };
   }, []);
 
+  // Switch the scene between the dark and light theme without rebuilding it
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const renderer = rendererRef.current;
+    if (!scene || !renderer) return;
+    const t = SCENE_THEME[theme];
+    scene.background = new THREE.Color(t.bg);
+    if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
+    renderer.toneMappingExposure = t.exposure;
+    if (floorMatRef.current) floorMatRef.current.opacity = t.floorOpacity;
+    const grid = gridRef.current;
+    if (grid) {
+      const mats = Array.isArray(grid.material) ? grid.material : [grid.material];
+      (mats[0] as THREE.LineBasicMaterial).color.setHex(t.grid);
+      if (mats[1]) (mats[1] as THREE.LineBasicMaterial).color.setHex(t.gridFaint);
+    }
+  }, [theme]);
+
   return (
     <div className="relative w-full h-full overflow-hidden">
-      <div ref={containerRef} className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing overflow-hidden" />
+      <div
+        ref={containerRef}
+        role="img"
+        aria-label="Interactive 3D model of a four-stroke V8 engine. Drag to rotate, pinch or scroll to zoom."
+        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing overflow-hidden"
+      />
 
       {/* Hover badge: what is this part? */}
       {hoveredComponent && (
-        <div className="absolute top-3 left-3 z-10 pointer-events-none bg-slate-900/90 border border-sky-500/50 rounded-lg p-2.5 shadow-xl max-w-xs text-xs font-sans">
-          <span className="font-mono text-[9px] text-sky-400 uppercase tracking-wider block">{hoveredComponent.category}</span>
-          <span className="font-bold text-white block mt-0.5">{hoveredComponent.name}</span>
-          <span className="text-[10px] text-slate-400 block mt-0.5">{hoveredComponent.material}</span>
+        <div className="absolute top-3 left-3 z-10 pointer-events-none bg-panel/95 border border-accent/60 rounded-lg p-2.5 shadow-xl max-w-[min(20rem,calc(100%-5.5rem))] text-xs font-sans">
+          <span className="font-mono text-[10px] text-accent uppercase tracking-wider block">{hoveredComponent.category}</span>
+          <span className="font-bold text-fg block mt-0.5">{hoveredComponent.name}</span>
+          <span className="text-[11px] text-fg-muted block mt-0.5">{hoveredComponent.material}</span>
           {hoveredComponent.tempK !== undefined && (
-            <span className="text-[10px] font-mono text-amber-400 font-semibold block mt-0.5">
+            <span className="text-[11px] font-mono text-warm font-semibold block mt-0.5">
               Gas temperature: {(hoveredComponent.tempK - 273.15).toFixed(0)} °C
             </span>
           )}
@@ -337,16 +390,17 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
       )}
 
       <button
+        type="button"
         onClick={handleCaptureScreenshot}
-        className="absolute bottom-3 right-3 z-10 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 rounded-lg px-2.5 py-1.5 shadow-lg flex items-center gap-1.5 text-xs font-sans"
+        className="absolute bottom-3 right-3 z-10 min-h-[44px] bg-panel/90 hover:bg-raised-hover text-fg-soft hover:text-fg border border-line-strong rounded-lg px-3 py-1.5 shadow-lg backdrop-blur flex items-center gap-1.5 text-xs font-sans"
         title="Save the current 3D view as a PNG image"
       >
-        <Camera className="w-4 h-4 text-sky-400" />
+        <Camera className="w-4 h-4 text-accent" aria-hidden="true" />
         Save image
       </button>
 
-      <div className="absolute bottom-3 left-3 z-10 pointer-events-none text-[10px] text-slate-500 font-sans">
-        Drag to rotate · scroll to zoom
+      <div className="absolute bottom-3 left-3 z-10 pointer-events-none text-[11px] text-fg-soft font-sans max-w-[45%] bg-panel/75 rounded-md px-2 py-1">
+        Drag to rotate · pinch or scroll to zoom
       </div>
     </div>
   );

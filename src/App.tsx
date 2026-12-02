@@ -11,8 +11,17 @@ import {
   getTotalDisplacementL,
 } from './engine/engineParams';
 import { ViewMode } from './engine/types';
+import { ThemeToggle } from './components/ThemeToggle';
+import { useTheme } from './theme';
+import { Pause, Play, SlidersHorizontal, BarChart3 } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
+
+type MobileTab = 'controls' | 'results';
+
+/** Start paused for people who asked their OS to reduce motion. */
+const prefersReducedMotion = (): boolean =>
+  typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export const App: React.FC = () => {
   // The four things the user can change (Controls 1-3 live in `params`)
@@ -20,10 +29,12 @@ export const App: React.FC = () => {
   const [rpm, setRpm] = useState<number>(DEFAULT_RPM);
 
   // Animation and view
-  const [playing, setPlaying] = useState<boolean>(true);
+  const [playing, setPlaying] = useState<boolean>(() => !prefersReducedMotion());
   const [animationFactor, setAnimationFactor] = useState<number>(ANIMATION_SPEEDS[1].factor);
   const [viewMode, setViewMode] = useState<ViewMode>('cutaway');
   const [explodeAmount, setExplodeAmount] = useState<number>(0.7);
+  const [tab, setTab] = useState<MobileTab>('controls'); // phones/tablets show one panel at a time
+  const { theme } = useTheme();
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
 
   const handleChangeParams = useCallback((patch: Partial<EngineParams>) => {
@@ -59,49 +70,96 @@ export const App: React.FC = () => {
   const telemetry = useMemo(() => computeAllCylindersTelemetry(crankAngle, params), [crankAngle, params]);
   const cylinder1 = telemetry.find((c) => c.id === 1);
 
+  const togglePlaying = useCallback(() => setPlaying((v) => !v), []);
+
+  const tabBtn = (id: MobileTab, label: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setTab(id)}
+      aria-pressed={tab === id}
+      className={`flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] text-sm font-semibold transition border-b-2 ${
+        tab === id
+          ? 'text-accent border-accent bg-raised'
+          : 'text-fg-muted border-transparent hover:text-fg hover:bg-raised'
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+
   return (
-    <div className="flex flex-col h-full w-full bg-[#07090e] text-slate-100 font-sans">
-      <header className="shrink-0 h-12 px-4 flex items-center justify-between border-b border-slate-800 bg-slate-950">
-        <div className="flex items-baseline gap-3">
-          <h1 className="text-base font-extrabold tracking-widest uppercase text-white">Physics Engine Lab</h1>
-          <span className="hidden sm:inline text-xs text-slate-400">
+    <div className="flex flex-col h-dvh w-full bg-app text-fg font-sans">
+      <header className="shrink-0 min-h-12 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-3 border-b border-line bg-panel">
+        <div className="min-w-0 flex items-baseline gap-3 py-2">
+          <h1 className="text-sm sm:text-base font-extrabold tracking-widest uppercase text-fg truncate">Physics Engine Lab</h1>
+          <span className="hidden sm:inline text-xs text-fg-muted whitespace-nowrap">
             Four-stroke V8 · {getTotalDisplacementL(params).toFixed(2)} L · Otto cycle
           </span>
         </div>
-        <span className="hidden md:inline text-[11px] text-slate-500">Physics 2 Performance Task · Group 6</span>
+        <div className="flex items-center gap-3 shrink-0">
+          <span className="hidden xl:inline text-[11px] text-fg-faint">Physics 2 Performance Task · Group 6</span>
+          <ThemeToggle />
+        </div>
       </header>
 
-      <div className="flex-1 min-h-0 flex">
-        <ControlPanel
-          params={params}
-          onChangeParams={handleChangeParams}
-          rpm={rpm}
-          onChangeRpm={setRpm}
-          playing={playing}
-          onTogglePlaying={() => setPlaying((v) => !v)}
-          animationFactor={animationFactor}
-          onChangeAnimationFactor={setAnimationFactor}
-          viewMode={viewMode}
-          onChangeViewMode={setViewMode}
-          explodeAmount={explodeAmount}
-          onChangeExplodeAmount={setExplodeAmount}
-          onResetAll={handleResetAll}
-        />
-
-        <main className="relative flex-1 min-w-0 h-full">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row max-lg:landscape:flex-row">
+        {/* 3D engine: top of the screen on phones, centre column on desktop */}
+        <main
+          aria-label="3D engine view"
+          className="relative shrink-0 min-w-0 h-[40dvh] min-h-[220px] lg:h-auto lg:flex-1 lg:order-2 max-lg:landscape:h-auto max-lg:landscape:flex-1 bg-app"
+        >
           <EngineCanvas
             telemetryList={telemetry}
             crankAngle={crankAngle}
             viewMode={viewMode}
             explodedProgress={viewMode === 'exploded' ? explodeAmount : 0}
             engineParams={params}
+            theme={theme}
           />
+          <button
+            type="button"
+            onClick={togglePlaying}
+            aria-label={playing ? 'Pause animation' : 'Play animation'}
+            title={playing ? 'Pause animation' : 'Play animation'}
+            className="absolute top-3 right-3 z-10 inline-flex items-center justify-center w-11 h-11 rounded-full border border-line-strong bg-panel/90 text-fg hover:bg-raised-hover shadow-lg backdrop-blur transition"
+          >
+            {playing ? <Pause className="w-5 h-5" aria-hidden="true" /> : <Play className="w-5 h-5" aria-hidden="true" />}
+          </button>
         </main>
 
-        <aside className="w-80 shrink-0 h-full overflow-y-auto bg-slate-950 border-l border-slate-800">
-          <ResultsPanel params={params} rpm={rpm} />
-          <PVDiagram params={params} cylinder={cylinder1} />
-        </aside>
+        {/* Panels: stacked under the 3D view on phones (switch with the tabs), side columns on desktop */}
+        <div className="flex-1 min-h-0 min-w-0 flex flex-col lg:contents max-lg:landscape:flex-none max-lg:landscape:w-[min(24rem,48vw)] max-lg:landscape:border-l max-lg:landscape:border-line">
+          <div className="lg:hidden shrink-0 flex border-y border-line bg-panel max-lg:landscape:border-t-0">
+            {tabBtn('controls', 'Controls', <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />)}
+            {tabBtn('results', 'Results', <BarChart3 className="w-4 h-4" aria-hidden="true" />)}
+          </div>
+
+          <ControlPanel
+            className={tab === 'controls' ? '' : 'hidden lg:block'}
+            params={params}
+            onChangeParams={handleChangeParams}
+            rpm={rpm}
+            onChangeRpm={setRpm}
+            playing={playing}
+            onTogglePlaying={togglePlaying}
+            animationFactor={animationFactor}
+            onChangeAnimationFactor={setAnimationFactor}
+            viewMode={viewMode}
+            onChangeViewMode={setViewMode}
+            explodeAmount={explodeAmount}
+            onChangeExplodeAmount={setExplodeAmount}
+            onResetAll={handleResetAll}
+          />
+
+          <aside
+            aria-label="Results"
+            className={`${tab === 'results' ? '' : 'hidden lg:block'} flex-1 min-h-0 overflow-y-auto bg-panel pb-[env(safe-area-inset-bottom)] lg:flex-none lg:h-full lg:w-72 xl:w-80 lg:shrink-0 lg:order-3 lg:border-l lg:border-line`}
+          >
+            <ResultsPanel params={params} rpm={rpm} />
+            <PVDiagram params={params} cylinder={cylinder1} />
+          </aside>
+        </div>
       </div>
     </div>
   );
