@@ -106,6 +106,9 @@ jobs:
         env:
           npm_config_onnxruntime_node_install_cuda: skip
 
+      - name: Generate Tauri icons
+        run: npx tauri icon assets/icon-only.png
+
       - name: Build Windows installers
         uses: tauri-apps/tauri-action@v0
         env:
@@ -147,6 +150,9 @@ jobs:
         run: npm install
         env:
           npm_config_onnxruntime_node_install_cuda: skip
+
+      - name: Generate Tauri icons
+        run: npx tauri icon assets/icon-only.png
 
       - name: Build macOS Universal DMG
         uses: tauri-apps/tauri-action@v0
