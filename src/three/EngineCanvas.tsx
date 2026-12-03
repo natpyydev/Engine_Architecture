@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -29,6 +29,16 @@ function fovForAspect(aspect: number): number {
   return Math.min(fov, 95);
 }
 
+/** Radians of camera rotation per full-frame hand sweep (hand-gesture orbit). */
+const ORBIT_YAW_GAIN = 4.5;
+const ORBIT_PITCH_GAIN = 3.0;
+
+/** Imperative API used by the hand-gesture mode. */
+export interface EngineCanvasHandle {
+  /** Orbit the camera by a screen-space drag (fractions of the view: +x right, +y down). Smoothed per frame. */
+  orbit: (dx: number, dy: number) => void;
+}
+
 interface EngineCanvasProps {
   telemetryList: CylinderTelemetry[];
   crankAngle: number;
@@ -36,17 +46,15 @@ interface EngineCanvasProps {
   explodedProgress: number;
   engineParams: EngineParams;
   theme?: Theme;
+  /** Clear (alpha) background so a live camera feed behind the canvas shows through (AR backdrop mode). */
+  transparent?: boolean;
 }
 
 /** 3D view of the V8: scene, camera, lights, the engine itself, combustion effects and the heat map. */
-export const EngineCanvas: React.FC<EngineCanvasProps> = ({
-  telemetryList,
-  crankAngle,
-  viewMode,
-  explodedProgress,
-  engineParams,
-  theme = 'dark',
-}) => {
+export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(function EngineCanvas(
+  { telemetryList, crankAngle, viewMode, explodedProgress, engineParams, theme = 'dark', transparent = false },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -60,6 +68,19 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
   const floorMatRef = useRef<THREE.ShadowMaterial | null>(null);
   const themeRef = useRef<Theme>(theme);
   themeRef.current = theme;
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const pendingOrbit = useRef({ theta: 0, phi: 0 });
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      orbit: (dx, dy) => {
+        pendingOrbit.current.theta -= dx * ORBIT_YAW_GAIN;
+        pendingOrbit.current.phi -= dy * ORBIT_PITCH_GAIN;
+      },
+    }),
+    []
+  );
 
   // Hover tooltip: name and material of the part under the mouse
   const [hoveredComponent, setHoveredComponent] = useState<{
@@ -149,6 +170,9 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     controls.maxDistance = 80;
     controls.target.set(0, 3, 0);
     controls.maxPolarAngle = Math.PI * 0.95;
+    controlsRef.current = controls;
+    const orbitOffset = new THREE.Vector3();
+    const orbitSph = new THREE.Spherical();
 
     // Studio Lighting
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -287,6 +311,22 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     let wall = getWallThermalState(latestProps.current.engineParams);
     const animate = () => {
       animId = requestAnimationFrame(animate);
+
+      // Hand-gesture orbit: ease towards the requested rotation so ~30 Hz tracking looks smooth at 60 Hz
+      const po = pendingOrbit.current;
+      if (Math.abs(po.theta) > 1e-4 || Math.abs(po.phi) > 1e-4) {
+        const k = 0.3;
+        orbitOffset.copy(camera.position).sub(controls.target);
+        orbitSph.setFromVector3(orbitOffset);
+        orbitSph.theta += po.theta * k;
+        orbitSph.phi = Math.min(controls.maxPolarAngle, Math.max(0.05, orbitSph.phi + po.phi * k));
+        orbitSph.makeSafe();
+        orbitOffset.setFromSpherical(orbitSph);
+        camera.position.copy(controls.target).add(orbitOffset);
+        camera.lookAt(controls.target);
+        po.theta *= 1 - k;
+        po.phi *= 1 - k;
+      }
       controls.update();
 
       if (pendingResize) {
@@ -365,6 +405,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       container.removeEventListener('mousemove', handlePointerMove);
+      controlsRef.current = null;
       renderer.dispose();
       pmremGenerator.dispose();
       if (container.contains(renderer.domElement)) {
@@ -373,14 +414,22 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     };
   }, []);
 
-  // Switch the scene between the dark and light theme without rebuilding it
+  // Switch the scene between the dark and light theme (and the transparent AR backdrop) without rebuilding it
   useEffect(() => {
     const scene = sceneRef.current;
     const renderer = rendererRef.current;
     if (!scene || !renderer) return;
     const t = SCENE_THEME[theme];
-    scene.background = new THREE.Color(t.bg);
-    if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
+    if (transparent) {
+      scene.background = null;
+      scene.fog = null;
+      renderer.setClearColor(0x000000, 0);
+    } else {
+      scene.background = new THREE.Color(t.bg);
+      if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
+      else scene.fog = new THREE.FogExp2(t.bg, 0.006);
+    }
+    if (gridRef.current) gridRef.current.visible = !transparent;
     renderer.toneMappingExposure = t.exposure;
     if (floorMatRef.current) floorMatRef.current.opacity = t.floorOpacity;
     const grid = gridRef.current;
@@ -389,10 +438,10 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
       (mats[0] as THREE.LineBasicMaterial).color.setHex(t.grid);
       if (mats[1]) (mats[1] as THREE.LineBasicMaterial).color.setHex(t.gridFaint);
     }
-  }, [theme]);
+  }, [theme, transparent]);
 
   return (
-    <div className="relative w-full h-full overflow-hidden">
+    <div className="relative z-[1] w-full h-full overflow-hidden">
       <div
         ref={containerRef}
         role="img"
@@ -429,4 +478,4 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
       </div>
     </div>
   );
-};
+});

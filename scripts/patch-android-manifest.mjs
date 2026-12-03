@@ -1,6 +1,7 @@
-// Makes sure android/app/src/main/AndroidManifest.xml turns on hardware acceleration
-// (needed for smooth WebGL / Three.js in the Android WebView).
-// Safe to run repeatedly: it only adds the attribute where it is missing.
+// Makes sure android/app/src/main/AndroidManifest.xml
+//   1. turns on hardware acceleration (smooth WebGL / Three.js in the Android WebView), and
+//   2. declares the CAMERA permission (Hand Control mode uses the webcam / selfie camera).
+// Safe to run repeatedly: it only adds what is missing.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const file = 'android/app/src/main/AndroidManifest.xml';
@@ -33,9 +34,28 @@ for (const tag of ['application', 'activity']) {
   }
 }
 
+// Top-level declarations, inserted right before <application> (never duplicated)
+const declarations = [
+  {
+    test: /<uses-permission\b[^>]*android:name\s*=\s*"android\.permission\.CAMERA"/,
+    line: '<uses-permission android:name="android.permission.CAMERA" />',
+  },
+  {
+    // not required: devices without a camera can still install and use the app
+    test: /<uses-feature\b[^>]*android:name\s*=\s*"android\.hardware\.camera"/,
+    line: '<uses-feature android:name="android.hardware.camera" android:required="false" />',
+  },
+];
+for (const { test, line } of declarations) {
+  if (test.test(xml)) continue;
+  const at = xml.indexOf('<application');
+  xml = `${xml.slice(0, at)}${line}\n    ${xml.slice(at)}`;
+  changed = true;
+}
+
 if (changed) {
   writeFileSync(file, xml);
-  console.log('[patch-android-manifest] hardware acceleration enabled.');
+  console.log('[patch-android-manifest] hardware acceleration + CAMERA permission configured.');
 } else {
   console.log('[patch-android-manifest] already configured, nothing to do.');
 }

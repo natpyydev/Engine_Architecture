@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { EngineCanvas } from './three/EngineCanvas';
-import { ControlPanel, ANIMATION_SPEEDS } from './components/ControlPanel';
+import { EngineCanvas, EngineCanvasHandle } from './three/EngineCanvas';
+import { ControlPanel, ANIMATION_SPEEDS, RPM_RANGE } from './components/ControlPanel';
+import { HandControlOverlay, HandViewMode } from './components/HandControlOverlay';
+import type { GestureActions } from './vision/handTracker';
 import { ResultsPanel } from './components/ResultsPanel';
 import { PVDiagram } from './components/PVDiagram';
 import { computeAllCylindersTelemetry } from './engine/firingOrder';
@@ -30,7 +32,7 @@ import {
   lockedRpm,
   stepDrivetrain,
 } from './engine/drivetrain';
-import { Pause, Play, SlidersHorizontal, BarChart3, Bot } from 'lucide-react';
+import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
 
@@ -55,6 +57,12 @@ export const App: React.FC = () => {
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
+
+  // Optional webcam hand-gesture mode (off by default)
+  const [handControl, setHandControl] = useState<boolean>(false);
+  const [handMode, setHandMode] = useState<HandViewMode>('ar');
+  const engineRef = useRef<EngineCanvasHandle>(null);
+  const closeHandControl = useCallback(() => setHandControl(false), []);
 
   const handleChangeParams = useCallback((patch: Partial<EngineParams>) => {
     setParams((prev) => sanitizeEngineParams({ ...prev, ...patch }));
@@ -207,6 +215,20 @@ export const App: React.FC = () => {
 
   const togglePlaying = useCallback(() => setPlaying((v) => !v), []);
 
+  const gestureActions = useMemo<GestureActions>(
+    () => ({
+      orbit: (dx, dy) => engineRef.current?.orbit(dx, dy),
+      setExplode: (amount) => {
+        setExplodeAmount(Math.min(1, Math.max(0, amount)));
+        if (amount > 0.02) setViewMode('exploded');
+      },
+      setRpm: (value) => setRpm(Math.round(Math.min(RPM_RANGE.max, Math.max(RPM_RANGE.min, value)))),
+      shiftUp,
+      togglePlay: togglePlaying,
+    }),
+    [shiftUp, togglePlaying]
+  );
+
   const tabBtn = (id: MobileTab, label: string, icon: React.ReactNode) => (
     <button
       type="button"
@@ -246,6 +268,20 @@ export const App: React.FC = () => {
             <Bot className="w-[18px] h-[18px] text-accent" aria-hidden="true" />
             <span className="hidden sm:inline text-xs font-semibold">AI Tutor</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setHandControl((v) => !v)}
+            aria-pressed={handControl}
+            title="Hand Control: steer the engine with webcam hand gestures (optional)"
+            className={`inline-flex items-center justify-center gap-1.5 h-10 min-w-10 px-2.5 rounded-lg border transition ${
+              handControl
+                ? 'border-accent bg-raised text-accent'
+                : 'border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover'
+            }`}
+          >
+            <Hand className="w-[18px] h-[18px] text-accent" aria-hidden="true" />
+            <span className="hidden sm:inline text-xs font-semibold">Hand Control</span>
+          </button>
           <ThemeToggle />
         </div>
       </header>
@@ -254,9 +290,14 @@ export const App: React.FC = () => {
         {/* 3D engine: top of the screen on phones, centre column on desktop */}
         <main
           aria-label="3D engine view"
-          className="relative shrink-0 min-w-0 h-[40dvh] min-h-[220px] lg:h-auto lg:flex-1 lg:order-2 max-lg:landscape:h-auto max-lg:landscape:flex-1 bg-app"
+          className="relative isolate shrink-0 min-w-0 h-[40dvh] min-h-[220px] lg:h-auto lg:flex-1 lg:order-2 max-lg:landscape:h-auto max-lg:landscape:flex-1 bg-app"
         >
+          {handControl && (
+            <HandControlOverlay mode={handMode} onModeChange={setHandMode} onClose={closeHandControl} actions={gestureActions} />
+          )}
           <EngineCanvas
+            ref={engineRef}
+            transparent={handControl && handMode === 'ar'}
             telemetryList={telemetry}
             crankAngle={crankAngle}
             viewMode={viewMode}

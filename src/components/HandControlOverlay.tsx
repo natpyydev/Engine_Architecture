@@ -1,0 +1,376 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { VideoOff, Loader2 } from 'lucide-react';
+import {
+  FINGERTIPS,
+  GestureActions,
+  GestureEngine,
+  GestureStatus,
+  Hand,
+  HAND_CONNECTIONS,
+  HandTracker,
+  LandmarkSmoother,
+} from '../vision/handTracker';
+import { isMobileDevice } from '../three/deviceProfile';
+
+export type HandViewMode = 'ar' | 'pip';
+
+interface HandControlOverlayProps {
+  mode: HandViewMode;
+  onModeChange: (mode: HandViewMode) => void;
+  /** Turns Hand Control off (stops the camera). */
+  onClose: () => void;
+  actions: GestureActions;
+}
+
+type Phase = 'starting' | 'loading-model' | 'ready' | 'error';
+
+const CYAN = '34,211,238';
+const AMBER = '251,191,36';
+
+/** Position / size of the corner cam; the video and its skeleton canvas share it. */
+const PIP_RECT = 'absolute bottom-12 left-3 w-40 sm:w-52 aspect-[4/3] rounded-lg pointer-events-none';
+
+class ModelLoadError extends Error {}
+
+function describeError(e: unknown): string {
+  if (e instanceof ModelLoadError) {
+    return 'The hand-tracking model could not be loaded. Check your internet connection (or bundle it offline with npm install) and retry.';
+  }
+  const name = e instanceof DOMException ? e.name : (e as { name?: string } | null)?.name;
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+    case 'PermissionDeniedError':
+      return 'Camera access was blocked. Allow the camera for this app or site in your settings, then press Retry.';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+    case 'OverconstrainedError':
+      return 'No camera was found on this device.';
+    case 'NotReadableError':
+    case 'TrackStartError':
+    case 'AbortError':
+      return 'The camera is busy or unavailable. Close other apps that use it and retry.';
+    case 'UnsupportedError':
+      return 'Camera access is not available here. It needs a secure (https) page or the installed app.';
+    default:
+      return 'Hand Control could not start the camera. Please retry.';
+  }
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/**
+ * Webcam + hand-skeleton layer of the Hand Control mode. Must sit inside a `relative` container that also holds the
+ * 3D canvas (AR backdrop = video behind the transparent canvas, PiP = small corner cam).
+ */
+export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, onModeChange, onClose, actions }) => {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [phase, setPhase] = useState<Phase>('starting');
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  // Canvas backing-store size follows its CSS box
+  const sizeRef = useRef({ w: 1, h: 1, dpr: 1 });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const fit = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, canvas.clientWidth);
+      const h = Math.max(1, canvas.clientHeight);
+      sizeRef.current = { w, h, dpr };
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
+  // Camera + tracker + inference loop. Everything is released in the cleanup (camera light off immediately).
+  useEffect(() => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let tracker: HandTracker | null = null;
+    let raf = 0;
+    const engine = new GestureEngine(() => actionsRef.current);
+    const smoother = new LandmarkSmoother();
+    const mobile = isMobileDevice();
+
+    const stopStream = () => {
+      stream?.getTracks().forEach((t) => t.stop());
+      stream = null;
+    };
+
+    const draw = (hands: Hand[], status: GestureStatus) => {
+      const { w, h, dpr } = sizeRef.current;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 480;
+      const scale = Math.max(w / vw, h / vh); // object-cover
+      const offX = (w - vw * scale) / 2;
+      const offY = (h - vh * scale) / 2;
+      const pt = (l: { x: number; y: number }) => ({ x: w - (offX + l.x * vw * scale), y: offY + l.y * vh * scale }); // mirrored
+      const pip = modeRef.current === 'pip';
+      const glow = mobile ? 4 : 10;
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const hand of hands) {
+        const p = hand.map(pt);
+        ctx.strokeStyle = `rgba(${CYAN},0.95)`;
+        ctx.shadowColor = `rgba(${CYAN},0.9)`;
+        ctx.shadowBlur = glow;
+        ctx.lineWidth = pip ? 1.5 : 2.5;
+        ctx.beginPath();
+        for (const [a, b] of HAND_CONNECTIONS) {
+          ctx.moveTo(p[a].x, p[a].y);
+          ctx.lineTo(p[b].x, p[b].y);
+        }
+        ctx.stroke();
+        const r = pip ? 2 : 3.2;
+        ctx.fillStyle = `rgba(207,250,254,0.95)`;
+        for (let i = 0; i < p.length; i++) {
+          if ((FINGERTIPS as readonly number[]).includes(i)) continue;
+          ctx.beginPath();
+          ctx.arc(p[i].x, p[i].y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = `rgba(${AMBER},1)`;
+        ctx.shadowColor = `rgba(${AMBER},0.95)`;
+        for (const i of FINGERTIPS) {
+          ctx.beginPath();
+          ctx.arc(p[i].x, p[i].y, r * 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (status.kind === 'pinch' && hands.length === 1) {
+          ctx.strokeStyle = `rgba(${AMBER},1)`;
+          ctx.lineWidth = pip ? 1.5 : 2.5;
+          ctx.beginPath();
+          ctx.moveTo(p[4].x, p[4].y);
+          ctx.lineTo(p[8].x, p[8].y);
+          ctx.stroke();
+        }
+      }
+      if (status.kind === 'spread' && hands.length >= 2) {
+        const a = pt(hands[0][9]);
+        const b = pt(hands[1][9]);
+        ctx.strokeStyle = `rgba(${AMBER},0.95)`;
+        ctx.shadowColor = `rgba(${AMBER},0.9)`;
+        ctx.setLineDash([8, 6]);
+        ctx.lineWidth = pip ? 1.5 : 2.5;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.shadowBlur = 0;
+
+      // Gesture readout pill
+      let fontPx = pip ? 10 : 13;
+      ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      const maxW = w - 16;
+      let tw = ctx.measureText(status.label).width;
+      if (tw + 20 > maxW) {
+        fontPx = Math.max(8, Math.floor((fontPx * (maxW - 20)) / tw));
+        ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        tw = ctx.measureText(status.label).width;
+      }
+      const ph = fontPx + 12;
+      const pw = tw + 20;
+      const px = (w - pw) / 2;
+      const py = pip ? h - ph - 6 : 60;
+      const active = status.kind !== 'none' && status.kind !== 'idle';
+      roundRect(ctx, px, py, pw, ph, ph / 2);
+      ctx.fillStyle = 'rgba(6,10,18,0.78)';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = active ? `rgba(${AMBER},0.95)` : `rgba(${CYAN},0.7)`;
+      ctx.stroke();
+      ctx.fillStyle = active ? `rgb(${AMBER})` : `rgb(${CYAN})`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(status.label, w / 2, py + ph / 2 + 0.5);
+    };
+
+    // ~24 fps on phones, ~30+ fps on desktops. Drift-corrected schedule so a 60 Hz rAF still averages the target.
+    const interval = 1000 / (mobile ? 24 : 40);
+    let nextDue = 0;
+    let lastVideoTime = -1;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (!tracker || now + 8 < nextDue) return;
+      nextDue = now - nextDue > interval ? now + interval : nextDue + interval;
+      if (video.readyState < 2 || video.currentTime === lastVideoTime) return;
+      lastVideoTime = video.currentTime;
+      let hands: Hand[];
+      try {
+        hands = smoother.apply(tracker.detect(video, now));
+      } catch {
+        return; // a single failed frame is not worth tearing everything down
+      }
+      draw(hands, engine.update(hands, now, (video.videoWidth || 640) / (video.videoHeight || 480)));
+    };
+
+    (async () => {
+      setError(null);
+      setPhase('starting');
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          const err = new Error('unsupported');
+          err.name = 'UnsupportedError';
+          throw err;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 } });
+        if (cancelled) {
+          stopStream();
+          return;
+        }
+        video.srcObject = stream;
+        await video.play().catch(() => undefined);
+        if (cancelled) return;
+        setPhase('loading-model');
+        try {
+          tracker = await HandTracker.create();
+        } catch (e) {
+          console.warn('Hand tracker failed to load', e);
+          throw new ModelLoadError();
+        }
+        if (cancelled) {
+          tracker.close();
+          tracker = null;
+          return;
+        }
+        setPhase('ready');
+        raf = requestAnimationFrame(tick);
+      } catch (e) {
+        stopStream();
+        video.srcObject = null;
+        if (!cancelled) {
+          setError(describeError(e));
+          setPhase('error');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      stopStream();
+      video.srcObject = null;
+      tracker?.close();
+      tracker = null;
+      engine.reset();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+  }, [attempt]);
+
+  const ar = mode === 'ar';
+  const segment = (id: HandViewMode, short: string, long: string) => (
+    <button
+      type="button"
+      onClick={() => onModeChange(id)}
+      aria-pressed={mode === id}
+      title={id === 'ar' ? 'Live camera behind the 3D engine' : 'Small camera view in the corner'}
+      className={`min-h-[32px] px-3 rounded-full text-xs font-semibold transition ${
+        mode === id ? 'bg-accent text-app' : 'text-fg-soft hover:text-fg'
+      }`}
+    >
+      <span className="sm:hidden">{short}</span>
+      <span className="hidden sm:inline">{long}</span>
+    </button>
+  );
+
+  return (
+    <>
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        aria-hidden="true"
+        className={`${
+          ar ? 'absolute inset-0 w-full h-full z-0 pointer-events-none' : `${PIP_RECT} z-[5] border border-accent/60 shadow-lg`
+        } object-cover -scale-x-100 bg-black ${phase === 'error' ? 'invisible' : ''}`}
+      />
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        className={ar ? 'absolute inset-0 w-full h-full z-[5] pointer-events-none' : `${PIP_RECT} z-[6]`}
+      />
+
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 max-w-[calc(100%-9rem)]">
+        <div
+          role="group"
+          aria-label="Camera display mode"
+          className="inline-flex shrink-0 p-0.5 rounded-full border border-line-strong bg-panel/90 backdrop-blur shadow-lg"
+        >
+          {segment('ar', 'AR', 'AR Backdrop')}
+          {segment('pip', 'PiP', 'PiP Cam')}
+        </div>
+        {(phase === 'starting' || phase === 'loading-model') && (
+          <span
+            role="status"
+            className="inline-flex items-center gap-1.5 px-2.5 min-h-[32px] rounded-full bg-panel/90 border border-line-strong text-[11px] text-fg-soft"
+          >
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+            <span className="hidden sm:inline">{phase === 'starting' ? 'Starting camera…' : 'Loading hand tracker…'}</span>
+          </span>
+        )}
+      </div>
+
+      {phase === 'error' && error && (
+        <div
+          role="alert"
+          className="absolute left-3 right-3 top-16 z-20 mx-auto max-w-sm rounded-lg border border-bad/60 bg-panel/95 p-3 text-xs text-fg shadow-xl backdrop-blur"
+        >
+          <p className="flex items-start gap-2">
+            <VideoOff className="w-4 h-4 shrink-0 text-bad mt-0.5" aria-hidden="true" />
+            <span>{error}</span>
+          </p>
+          <div className="mt-2.5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[36px] px-3 rounded-md border border-line-strong bg-raised text-fg-soft hover:text-fg"
+            >
+              Turn off
+            </button>
+            <button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className="min-h-[36px] px-3 rounded-md bg-accent text-app font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+export default HandControlOverlay;

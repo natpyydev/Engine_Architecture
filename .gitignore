@@ -27,3 +27,6 @@ dist-ssr
 
 # ONNX Runtime wasm copied from node_modules by scripts/copy-ort-wasm.mjs (offline AI tutor)
 public/ort-wasm*
+
+# MediaPipe wasm copied from node_modules by scripts/copy-mediapipe.mjs (Hand Control)
+public/mediapipe/wasm/
