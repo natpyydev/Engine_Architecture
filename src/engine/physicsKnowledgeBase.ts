@@ -250,8 +250,8 @@ export const KNOWLEDGE_TOPICS: KnowledgeTopic[] = [
   },
   {
     id: 'app-themes',
-    title: 'Themes (Light, Deep Space, Red Room, Moss Green)',
-    keywords: ['theme', 'themes', 'moss green', 'moss', 'red room', 'deep space', 'light mode', 'dark mode', 'colour', 'color scheme'],
+    title: 'Themes (Deep Space, Light, Red Room, Moss Green, Ultra, Christmas)',
+    keywords: ['theme', 'themes', 'moss green', 'moss', 'red room', 'deep space', 'ultra', 'christmas', 'thermal reactive', 'light mode', 'dark mode', 'colour', 'color scheme'],
     text: APP_THEMES,
   },
   {
@@ -601,7 +601,7 @@ export function answerOffline(question: string, t: SimTelemetry): string {
   if (/\b(gestures?|hand (tracking|control|controls)|webcam|pinch|fist|thumbs? up|peace sign)\b/.test(q) || /^(the )?(app )?controls?$|\b(what are|show|list|explain) (me )?(the )?(app )?controls\b|\bhow do (i|the) (use|control|controls)\b/.test(q.trim()))
     return APP_GESTURES;
   if (has('preset', 'cold idle', 'peak efficiency', 'thermal overheat', 'high conduction')) return APP_PRESETS;
-  if (has('moss green', 'red room', 'deep space', ' theme')) return APP_THEMES;
+  if (has('moss green', 'red room', 'deep space', 'ultra theme', 'christmas', ' theme')) return APP_THEMES;
   if (/\b(shortcuts?|keyboard|gearbox|presentation mode|auto-?orbit|slow motion|view modes?|features?|bgm|text to speech)\b/.test(q)) return APP_FEATURES;
 
   const hits = retrieveKnowledge(question, 2);

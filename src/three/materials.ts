@@ -338,10 +338,21 @@ const HEADER_RUBY = new THREE.Color(0x8a0b22);
 const HEADER_GLOW = new THREE.Color(0xff1030);
 const HEADER_MOSS = new THREE.Color(0x4a5a1e);
 const HEADER_MOSS_GLOW = new THREE.Color(0xd4a017);
+const HEADER_AMBER = new THREE.Color(0x7a4a0a);
+const HEADER_AMBER_GLOW = new THREE.Color(0xf59e0b);
+const HEADER_XMAS = new THREE.Color(0x7a1020);
+const HEADER_XMAS_GLOW = new THREE.Color(0xfbbf24);
 
 /** Red Room: the exhaust headers glow like deep ruby / neon-crimson hot metal; off = the normal bronze steel. */
-export function applyRedRoomMaterials(palette: EngineMaterialPalette, on: boolean, moss = false) {
+export function applyRedRoomMaterials(palette: EngineMaterialPalette, on: boolean, moss = false, amber = false, christmas = false) {
   const m = palette.exhaustHeaders;
+  if (amber || christmas) {
+    // Ultra caution: warm amber hot metal. Christmas: ruby headers with a golden glow.
+    m.color.copy(amber ? HEADER_AMBER : HEADER_XMAS);
+    m.emissive.copy(amber ? HEADER_AMBER_GLOW : HEADER_XMAS_GLOW);
+    m.emissiveIntensity = amber ? 0.55 : 0.45;
+    return;
+  }
   if (moss) {
     // Moss Green: headers glow like warm emerald-gold hot metal
     m.color.copy(HEADER_MOSS);

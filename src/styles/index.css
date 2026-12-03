@@ -128,6 +128,178 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* Ultra: thermal-reactive. data-ultra="normal" = Moss Green palette,  */
+/* "caution" = warm amber / gold, "overheat" = Red Room crimson        */
+/* (src/theme.tsx sets the stage from wallTempK / maxServiceTempK).    */
+/* Registered colour properties let the backdrop gradient animate too. */
+/* ------------------------------------------------------------------ */
+@property --u-bg0 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0d2618;
+}
+@property --u-bg1 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #081a10;
+}
+@property --u-bg2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #040b07;
+}
+
+:root[data-theme='ultra'] {
+  color-scheme: dark;
+  transition: --u-bg0 0.5s ease, --u-bg1 0.5s ease, --u-bg2 0.5s ease;
+  --u-bg0: #0d2618;
+  --u-bg1: #081a10;
+  --u-bg2: #040b07;
+  --c-app: 6 16 10;
+  --c-panel: 8 20 13;
+  --c-raised: 14 33 22;
+  --c-raised-hover: 24 54 36;
+  --c-line: 30 70 47;
+  --c-line-strong: 52 112 76;
+  --c-fg: 236 252 241;
+  --c-fg-soft: 196 232 208;
+  --c-fg-muted: 134 184 152;
+  --c-fg-faint: 120 170 138;
+  --c-brand: 21 128 61;
+  --c-accent: 74 222 128; /* #4ade80 */
+  --c-warm: 251 191 36;
+  --c-good: 34 197 94;
+  --c-bad: 248 113 113;
+  --c-rose: 34 197 94;
+}
+:root[data-theme='ultra'][data-ultra='caution'] {
+  --u-bg0: #2a1a06;
+  --u-bg1: #1a1004;
+  --u-bg2: #0b0702;
+  --c-app: 16 11 4;
+  --c-panel: 21 14 5;
+  --c-raised: 36 24 8;
+  --c-raised-hover: 58 38 12;
+  --c-line: 86 56 12;
+  --c-line-strong: 130 86 16;
+  --c-fg: 255 248 235;
+  --c-fg-soft: 244 225 190;
+  --c-fg-muted: 196 166 116;
+  --c-fg-faint: 180 152 104;
+  --c-brand: 180 83 9;
+  --c-accent: 245 158 11; /* #f59e0b */
+  --c-warm: 253 224 71;
+  --c-good: 163 230 53;
+  --c-bad: 248 113 113;
+  --c-rose: 245 158 11;
+}
+:root[data-theme='ultra'][data-ultra='overheat'] {
+  --u-bg0: #2a0710;
+  --u-bg1: #14040a;
+  --u-bg2: #080305;
+  --c-app: 8 3 5;
+  --c-panel: 12 4 7;
+  --c-raised: 24 7 13;
+  --c-raised-hover: 44 11 21;
+  --c-line: 74 13 24;
+  --c-line-strong: 118 24 42;
+  --c-fg: 255 240 242;
+  --c-fg-soft: 246 208 215;
+  --c-fg-muted: 200 146 156;
+  --c-fg-faint: 184 128 138;
+  --c-brand: 190 18 60;
+  --c-accent: 255 30 66; /* #ff1e42 */
+  --c-warm: 255 150 110;
+  --c-good: 110 231 183;
+  --c-bad: 255 107 129;
+  --c-rose: 255 107 129;
+}
+:root[data-theme='ultra'] body,
+:root[data-theme='ultra'] #root,
+:root[data-theme='ultra'] .bg-app {
+  background-color: rgb(var(--c-app));
+  background-image:
+    radial-gradient(ellipse 60% 45% at 78% 18%, rgb(var(--c-accent) / 0.06), transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 38%, var(--u-bg0) 0%, var(--u-bg1) 46%, var(--u-bg2) 100%);
+  background-attachment: fixed;
+}
+/* Cinematic 500 ms colour shift between green, amber and crimson */
+:root[data-theme='ultra'] *,
+:root[data-theme='ultra'] ::before,
+:root[data-theme='ultra'] ::after {
+  transition-property: color, background-color, border-color, box-shadow, fill, stroke, text-decoration-color;
+  transition-duration: 500ms;
+  transition-timing-function: ease;
+}
+:root[data-theme='ultra'] [class*='bg-panel/'] {
+  border-color: rgb(var(--c-accent) / 0.32);
+  box-shadow: 0 0 0 1px rgb(var(--c-accent) / 0.08), 0 8px 28px rgb(0 0 0 / 0.5), 0 0 18px rgb(var(--c-accent) / 0.14),
+    inset 0 1px 0 rgb(var(--c-fg) / 0.08);
+}
+:root[data-theme='ultra'] header[class*='bg-panel'],
+:root[data-theme='ultra'] aside[class*='bg-panel'] {
+  border-color: rgb(var(--c-line));
+}
+:root[data-theme='ultra'] header[class*='bg-panel'] {
+  box-shadow: 0 1px 0 rgb(var(--c-accent) / 0.1), 0 6px 24px rgb(0 0 0 / 0.4);
+}
+/* Ultra vignette follows the live thermal stage */
+.ultra-vignette {
+  background: radial-gradient(ellipse at center, transparent 52%, rgb(var(--c-accent) / 0.15) 100%);
+  box-shadow: inset 0 0 90px rgb(var(--c-accent) / 0.2), inset 0 0 18px rgb(var(--c-accent) / 0.24);
+  transition: background 0.5s ease, box-shadow 0.5s ease;
+}
+
+/* ------------------------------------------------------------------ */
+/* Christmas: deep pine-evergreen surfaces, crimson + gold accents,    */
+/* snow-white text.                                                    */
+/* ------------------------------------------------------------------ */
+:root[data-theme='christmas'] {
+  color-scheme: dark;
+  --c-app: 7 20 14; /* #07140e */
+  --c-panel: 9 26 18;
+  --c-raised: 16 42 29; /* #102a1d */
+  --c-raised-hover: 26 64 44;
+  --c-line: 120 38 40; /* crimson-tinted border */
+  --c-line-strong: 190 140 40; /* gold border */
+  --c-fg: 255 255 255; /* snow white */
+  --c-fg-soft: 232 242 236;
+  --c-fg-muted: 170 200 182;
+  --c-fg-faint: 150 184 164;
+  --c-brand: 185 28 28;
+  --c-accent: 251 191 36; /* #fbbf24 gold */
+  --c-warm: 239 68 68; /* #ef4444 festive crimson */
+  --c-good: 110 231 183;
+  --c-bad: 248 113 113;
+  --c-rose: 239 68 68;
+}
+:root[data-theme='christmas'] body,
+:root[data-theme='christmas'] #root,
+:root[data-theme='christmas'] .bg-app {
+  background-color: #07140e;
+  background-image:
+    radial-gradient(ellipse 60% 45% at 78% 18%, rgb(251 191 36 / 0.07), transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 38%, #102a1d 0%, #0a1f15 46%, #05100b 100%);
+  background-attachment: fixed;
+}
+:root[data-theme='christmas'] [class*='bg-panel/'] {
+  border-color: rgb(251 191 36 / 0.38);
+  box-shadow: 0 0 0 1px rgb(239 68 68 / 0.12), 0 8px 28px rgb(0 0 0 / 0.5), 0 0 18px rgb(251 191 36 / 0.12),
+    inset 0 1px 0 rgb(255 255 255 / 0.08);
+}
+:root[data-theme='christmas'] header[class*='bg-panel'],
+:root[data-theme='christmas'] aside[class*='bg-panel'] {
+  border-color: rgb(239 68 68 / 0.42);
+}
+:root[data-theme='christmas'] header[class*='bg-panel'] {
+  box-shadow: 0 1px 0 rgb(251 191 36 / 0.16), 0 6px 24px rgb(0 0 0 / 0.4);
+}
+.christmas-vignette {
+  background: radial-gradient(ellipse at center, transparent 52%, rgb(239 68 68 / 0.1) 100%);
+  box-shadow: inset 0 0 90px rgb(251 191 36 / 0.14), inset 0 0 18px rgb(239 68 68 / 0.2);
+}
+
+/* ------------------------------------------------------------------ */
 /* Deep Space / Orbital Lab (Night / Dark theme): cosmic glass panels, */
 /* starlight-cyan borders, nebula backdrop behind the translucent UI.  */
 /* ------------------------------------------------------------------ */

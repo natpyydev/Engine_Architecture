@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Bot, Hand, Rocket } from 'lucide-react';
+import { Activity, Bot, Hand, Palette, Rocket } from 'lucide-react';
 import { soundEngine } from '../audio/soundEngine';
 
 const STORAGE_KEY = 'physics-engine-lab-intro-hidden';
@@ -26,6 +26,7 @@ const HIGHLIGHTS: { icon: React.ReactNode; title: string; text: string }[] = [
   { icon: <Activity className="w-5 h-5" aria-hidden="true" />, title: 'Otto Cycle Telemetry', text: 'Live P–V diagram, efficiency, net work, power and wall temperature.' },
   { icon: <Hand className="w-5 h-5" aria-hidden="true" />, title: 'AR Hand Gestures', text: 'Steer rpm, camera, explode view and gears with your webcam.' },
   { icon: <Bot className="w-5 h-5" aria-hidden="true" />, title: 'Offline Physics AI', text: 'A tutor that explains the engine and this app with no internet.' },
+  { icon: <Palette className="w-5 h-5" aria-hidden="true" />, title: '6 Themes', text: 'Deep Space, Light, Red Room, Moss Green, thermal-reactive Ultra and festive Christmas.' },
 ];
 
 interface IntroOverlayProps {

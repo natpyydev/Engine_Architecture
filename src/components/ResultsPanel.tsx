@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { EngineParams, getDerivedGeometry, getTotalDisplacementL } from '../engine/engineParams';
 import { getCylinderMaterial } from '../engine/cylinderMaterials';
@@ -52,15 +52,79 @@ function buildLabCsv(params: EngineParams, rpm: number, gear: string | number): 
   return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
-function downloadCsv(csv: string): void {
+const CSV_FILENAME = 'physics-engine-lab-data.csv';
+
+/** Android APK (Capacitor), Tauri desktop shell or an Android WebView: <a download> on a blob URL is silently ignored there. */
+function isEmbeddedShell(): boolean {
+  const w = window as unknown as { Capacitor?: unknown; __TAURI__?: unknown; __TAURI_INTERNALS__?: unknown };
+  return !!(w.Capacitor || w.__TAURI__ || w.__TAURI_INTERNALS__ || /; wv\)|\bwv\b/.test(navigator.userAgent));
+}
+
+function anchorDownload(csv: string): void {
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'physics-engine-lab-data.csv';
+  a.download = CSV_FILENAME;
   document.body.appendChild(a);
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* permission denied in this WebView: try the legacy path */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Exports the CSV and returns a short message to show as a toast (or null when nothing needs saying).
+ * Browsers: normal <a download>. Android APK / Tauri / WebViews, or when the click throws: share sheet with a
+ * .csv File (navigator.share), else copy the CSV text to the clipboard.
+ */
+async function exportCsv(csv: string): Promise<string | null> {
+  if (!isEmbeddedShell()) {
+    try {
+      anchorDownload(csv);
+      return null;
+    } catch {
+      /* blocked: fall through to the share / clipboard fallback */
+    }
+  }
+  try {
+    const file = new File([csv], CSV_FILENAME, { type: 'text/csv' });
+    if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Physics Engine Lab data' });
+      return null;
+    }
+  } catch (err) {
+    if ((err as { name?: string } | null)?.name === 'AbortError') return null; // the person closed the share sheet
+  }
+  if (await copyText(csv)) return 'Copied CSV!';
+  try {
+    anchorDownload(csv); // last resort on a desktop shell where nothing else worked
+    return null;
+  } catch {
+    return 'Export is not available here';
+  }
 }
 
 const STATUS = {
@@ -142,6 +206,22 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
   const st = STATUS[s.wall.status];
   const heatPos = (s.wall.wallTempK - WALL_MODEL.coolantTempK) / (s.wall.maxServiceTempK - WALL_MODEL.coolantTempK);
   const markerPct = Math.max(0, Math.min(1, heatPos)) * 100;
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    },
+    []
+  );
+  const onExport = useCallback(() => {
+    void exportCsv(buildLabCsv(params, rpm, gear)).then((msg) => {
+      if (!msg) return;
+      setToast(msg);
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => setToast(null), 2200);
+    });
+  }, [params, rpm, gear]);
 
   return (
     <div>
@@ -149,7 +229,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
         <h2 className="text-sm font-bold text-fg">Results</h2>
         <button
           type="button"
-          onClick={() => downloadCsv(buildLabCsv(params, rpm, gear))}
+          onClick={onExport}
           title="Download the current inputs and results as physics-engine-lab-data.csv"
           className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-line-strong bg-raised text-xs font-semibold text-fg-soft hover:text-fg hover:bg-raised-hover transition"
         >
@@ -157,6 +237,14 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
           Export CSV
         </button>
       </div>
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full border border-line-strong bg-panel text-fg text-sm font-semibold shadow-lg pointer-events-none"
+        >
+          {toast}
+        </div>
+      )}
       <Block title="One cylinder, one cycle" formula="First Law over a cycle (ΔU = 0): W_net = Q_in − Q_out">
         <Row label="Heat input Q_in" value={s.qInJ.toFixed(0)} unit="J" tone="text-warm" />
         <Row label="Heat rejected Q_out" value={s.qOutJ.toFixed(0)} unit="J" />

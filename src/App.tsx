@@ -17,7 +17,8 @@ import {
 import { ViewMode } from './engine/types';
 import { ExperimentPreset, presetEngineParams } from './engine/experimentPresets';
 import { ThemeToggle } from './components/ThemeToggle';
-import { useTheme } from './theme';
+import { ultraStageFor, useTheme } from './theme';
+import { getWallThermalState } from './engine/thermodynamics';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
 import { AudioControls } from './components/AudioControls';
 import { IntroOverlay, readIntroHidden } from './components/IntroOverlay';
@@ -76,10 +77,18 @@ export const App: React.FC = () => {
   const [sheetTall, setSheetTall] = useState<boolean>(false);
   const isMobile = useMediaQuery('(max-width: 767px)');
   const [zen, setZen] = useState<boolean>(false); // desktop Presentation / Zen HUD mode
-  const { theme } = useTheme();
+  const { theme, visualTheme, setUltraStage } = useTheme();
+  // Ultra: live thermal stress ratio = wall temperature / material service limit (updates with heat input, material, displacement)
+  const thermalRatio = useMemo(() => {
+    const w = getWallThermalState(params);
+    return w.wallTempK / w.maxServiceTempK;
+  }, [params]);
   useEffect(() => {
-    soundEngine.setAmbience(theme); // Red Room -> dark synth BGM, Night/Dark -> Deep Space ambient pad
-  }, [theme]);
+    setUltraStage(ultraStageFor(thermalRatio)); // < 0.75 moss green, 0.75..1 amber, >= 1 red-room crimson (cools back automatically)
+  }, [thermalRatio, setUltraStage]);
+  useEffect(() => {
+    soundEngine.setAmbience(visualTheme); // Red Room / Ultra overheat -> dark synth BGM, Moss / Ultra -> organic pad, Christmas -> MP3 bells, Night/Dark -> Deep Space pad
+  }, [visualTheme]);
   const [introOpen, setIntroOpen] = useState<boolean>(() => !readIntroHidden()); // launch card on first open, unless the presenter turned it off
   const closeIntro = useCallback(() => setIntroOpen(false), []);
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
@@ -333,7 +342,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-dvh w-full bg-app text-fg font-sans">
+    <div className="flex flex-col h-dvh w-full bg-app text-fg font-sans transition-colors duration-500">
       <header className="shrink-0 min-h-12 pl-[max(0.75rem,env(safe-area-inset-left))] md:pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-2 md:gap-3 border-b border-line bg-panel">
         <div className="min-w-0 shrink flex items-center gap-2 sm:gap-3 py-1.5">
           <h1 className="text-sm sm:text-base font-extrabold tracking-widest uppercase text-fg truncate">Physics Engine Lab</h1>
@@ -417,7 +426,7 @@ export const App: React.FC = () => {
         {!isMobile && !zen && controlPanel(false)}
 
         {/* 3D engine: fills everything the panels leave free */}
-        <main aria-label="3D engine view" className="relative isolate flex-1 min-h-0 min-w-0 bg-app">
+        <main aria-label="3D engine view" className="relative isolate flex-1 min-h-0 min-w-0 bg-app transition-colors duration-500">
           {handControl && (
             <HandControlOverlay mode={handMode} onModeChange={setHandMode} onClose={closeHandControl} actions={gestureActions} />
           )}
@@ -429,10 +438,12 @@ export const App: React.FC = () => {
             viewMode={viewMode}
             explodedProgress={viewMode === 'exploded' ? explodeAmount : 0}
             engineParams={params}
-            theme={theme}
+            theme={visualTheme}
           />
           {theme === 'red' && <div aria-hidden="true" className="red-vignette absolute inset-0 z-[2] pointer-events-none" />}
           {theme === 'moss' && <div aria-hidden="true" className="moss-vignette absolute inset-0 z-[2] pointer-events-none" />}
+          {theme === 'ultra' && <div aria-hidden="true" className="ultra-vignette absolute inset-0 z-[2] pointer-events-none" />}
+          {theme === 'christmas' && <div aria-hidden="true" className="christmas-vignette absolute inset-0 z-[2] pointer-events-none" />}
           <div className="absolute top-3 right-3 z-10 flex flex-col-reverse items-end gap-2 xl:flex-row xl:items-center">
             <div
               role="group"

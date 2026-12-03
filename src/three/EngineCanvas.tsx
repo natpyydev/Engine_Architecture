@@ -11,7 +11,7 @@ import { EngineParams, CylinderMaterialId } from '../engine/engineParams';
 import { getWallThermalState, WALL_MODEL } from '../engine/thermodynamics';
 import { Camera, Orbit, X } from 'lucide-react';
 import { PART_ROLES, getPartThermal } from '../engine/partInspector';
-import { Theme } from '../theme';
+import { VisualTheme as Theme } from '../theme';
 import { getRenderProfile } from './deviceProfile';
 
 /** Scene colours per UI theme (the 3D scene follows the dark/light switch). */
@@ -20,6 +20,8 @@ const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; 
   light: { bg: 0xe9eef5, grid: 0x94a3b8, gridFaint: 0xcbd5e1, floorOpacity: 0.18, exposure: 1.05 },
   red: { bg: 0x090204, grid: 0x7a1428, gridFaint: 0x2a0710, floorOpacity: 0.55, exposure: 1.15 },
   moss: { bg: 0x07170e, grid: 0x1f6b3f, gridFaint: 0x0c2a1a, floorOpacity: 0.5, exposure: 1.15 }, // Moss Green
+  amber: { bg: 0x140d03, grid: 0x8a5a0c, gridFaint: 0x2e1d06, floorOpacity: 0.5, exposure: 1.15 }, // Ultra caution
+  christmas: { bg: 0x05100b, grid: 0x8a6a1c, gridFaint: 0x12301f, floorOpacity: 0.5, exposure: 1.15 }, // Christmas
 };
 
 /** Studio lighting per theme: [colour, intensity]. The Red Room swaps the cool studio for crimson / magenta drama. */
@@ -83,7 +85,38 @@ const LIGHT_LOOK: Record<Theme, LightLook> = {
     underColor: 0x22c55e,
     env: 0.45,
   },
+  // Ultra caution: deep amber ambient, warm gold key, amber fill, gold rim lights
+  amber: {
+    ambient: [0x3a2404, 0.95],
+    key: [0xffe2a0, 1.65],
+    fill: [0xf59e0b, 1.4],
+    rim: [0xfbbf24, 3.0],
+    rimA: [0xf59e0b, 2.4],
+    rimB: [0xfcd34d, 1.9],
+    under: 125,
+    underColor: 0xf59e0b,
+    env: 0.45,
+  },
+  // Christmas: deep pine ambient, warm golden key, pine-green fill, golden + ruby rim lights, ruby underglow
+  christmas: {
+    ambient: [0x0f3a22, 0.9],
+    key: [0xffe3a0, 1.7],
+    fill: [0x15803d, 1.25],
+    rim: [0xfbbf24, 2.9],
+    rimA: [0xfbbf24, 2.4],
+    rimB: [0xef4444, 2.2],
+    under: 110,
+    underColor: 0xdc2626,
+    env: 0.45,
+  },
 };
+
+const lightTmp = new THREE.Color();
+/** Moves one light toward a [colour, intensity] target (k = 1 snaps). Keeps Ultra's green -> amber -> crimson shift smooth. */
+function easeLight(l: THREE.Light, target: [number, number], k: number) {
+  l.color.lerp(lightTmp.setHex(target[0]), k);
+  l.intensity += (target[1] - l.intensity) * k;
+}
 
 /** Smooth camera angles (position + look-at target) for the preset bar. Crankshaft axis = Z, banks tilt towards +/-X. */
 export type CameraPresetId = 'iso' | 'piston' | 'crank' | 'valve';
@@ -103,16 +136,16 @@ const AUTO_ORBIT_SPEED = 1.4;
 
 /** Radial nebula (#02040a -> #0b1128 -> #161032) with faint cyan / violet clouds and a touch of dither (no banding). */
 /** Moss Green studio backdrop: deep mossy-emerald radial gradient (#0d2618 centre -> #040b07 edge), no image file. */
-function createMossBackdropTexture(): THREE.CanvasTexture | null {
+function createMossBackdropTexture(c0 = '#0d2618', c1 = '#081a10', c2 = '#040b07'): THREE.CanvasTexture | null {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
   const g = ctx.createRadialGradient(256, 210, 0, 256, 210, 400);
-  g.addColorStop(0, '#0d2618');
-  g.addColorStop(0.55, '#081a10');
-  g.addColorStop(1, '#040b07');
+  g.addColorStop(0, c0);
+  g.addColorStop(0.55, c1);
+  g.addColorStop(1, c2);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 512);
   const tex = new THREE.CanvasTexture(c);
@@ -327,6 +360,10 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
   const starsRef = useRef<THREE.Group | null>(null);
   const nebulaRef = useRef<THREE.CanvasTexture | null>(null);
   const mossBackdropRef = useRef<THREE.CanvasTexture | null>(null);
+  const xmasBackdropRef = useRef<THREE.CanvasTexture | null>(null);
+  const snowRef = useRef<THREE.Points | null>(null);
+  const lookTargetRef = useRef<LightLook | null>(null);
+  const lookSnapRef = useRef<boolean>(true);
   // Auto-Orbit showcase: the camera slowly circles the engine until the user takes over
   const [autoOrbit, setAutoOrbitState] = useState<boolean>(false);
   const autoOrbitRef = useRef<boolean>(false);
@@ -523,6 +560,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     // Deep Space: nebula backdrop + three twinkling, drifting, parallaxing star layers (shown only in the dark theme)
     nebulaRef.current = createNebulaTexture();
     mossBackdropRef.current = createMossBackdropTexture();
+    xmasBackdropRef.current = createMossBackdropTexture('#102a1d', '#0a1f15', '#05100b'); // Christmas: winter-pine radial studio
     const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const starPx = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio);
     const starLight = profile.isMobile ? 0.5 : 1;
@@ -582,6 +620,36 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     embers.visible = false;
     scene.add(embers);
     embersRef.current = embers;
+
+    // Christmas: gently falling 3D snowflakes drifting down around the engine
+    const snowCount = profile.isMobile ? 160 : 380;
+    const snowPos = new Float32Array(snowCount * 3);
+    const snowSpeed = new Float32Array(snowCount);
+    const snowPhase = new Float32Array(snowCount);
+    const spawnFlake = (i: number, anywhere: boolean) => {
+      snowPos[i * 3] = (Math.random() - 0.5) * 44;
+      snowPos[i * 3 + 1] = anywhere ? -4.5 + Math.random() * 31 : 25 + Math.random() * 3;
+      snowPos[i * 3 + 2] = (Math.random() - 0.5) * 44;
+      snowSpeed[i] = 0.9 + Math.random() * 1.5;
+      snowPhase[i] = Math.random() * Math.PI * 2;
+    };
+    for (let i = 0; i < snowCount; i++) spawnFlake(i, true);
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowMat = new THREE.PointsMaterial({
+      map: emberTex,
+      color: 0xffffff,
+      size: 0.34,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      fog: false,
+    });
+    const snow = new THREE.Points(snowGeo, snowMat);
+    snow.frustumCulled = false;
+    snow.visible = false;
+    scene.add(snow);
+    snowRef.current = snow;
     let lastFrame = performance.now();
 
     // Reflective Metallic Ground Grid & Shadow Receiver
@@ -804,6 +872,32 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
         emberGeo.attributes.position.needsUpdate = true;
       }
 
+      // Christmas snowflakes: fall slowly with a gentle sideways drift, respawn above the engine
+      if (snow.visible) {
+        const t = nowMs / 1000;
+        for (let i = 0; i < snowCount; i++) {
+          snowPos[i * 3 + 1] -= snowSpeed[i] * frameDt;
+          snowPos[i * 3] += Math.sin(t * 0.5 + snowPhase[i]) * 0.45 * frameDt;
+          snowPos[i * 3 + 2] += Math.cos(t * 0.4 + snowPhase[i]) * 0.35 * frameDt;
+          if (snowPos[i * 3 + 1] < -4.5) spawnFlake(i, false);
+        }
+        snowGeo.attributes.position.needsUpdate = true;
+      }
+
+      // Studio lights glide toward the current theme's look (Ultra: green -> amber -> crimson)
+      const lookT = lookTargetRef.current;
+      const lt = lightsRef.current;
+      if (lookT && lt) {
+        const k = 1 - Math.exp(-frameDt * 6);
+        easeLight(lt.ambient, lookT.ambient, k);
+        easeLight(lt.key, lookT.key, k);
+        easeLight(lt.fill, lookT.fill, k);
+        easeLight(lt.rim, lookT.rim, k);
+        easeLight(lt.rimA, lookT.rimA, k);
+        easeLight(lt.rimB, lookT.rimB, k);
+        easeLight(lt.under, [lookT.underColor, lookT.under], k);
+      }
+
       // Hand-gesture orbit: ease towards the requested rotation so ~30 Hz tracking looks smooth at 60 Hz
       const po = pendingOrbit.current;
       if (Math.abs(po.theta) > 1e-4 || Math.abs(po.phi) > 1e-4) {
@@ -925,6 +1019,11 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       nebulaRef.current = null;
       mossBackdropRef.current?.dispose();
       mossBackdropRef.current = null;
+      xmasBackdropRef.current?.dispose();
+      xmasBackdropRef.current = null;
+      snowRef.current = null;
+      snowGeo.dispose();
+      snowMat.dispose();
       emberGeo.dispose();
       emberMat.dispose();
       emberTex.dispose();
@@ -953,7 +1052,9 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
           ? nebulaRef.current
           : theme === 'moss' && mossBackdropRef.current
             ? mossBackdropRef.current
-            : new THREE.Color(t.bg);
+            : theme === 'christmas' && xmasBackdropRef.current
+              ? xmasBackdropRef.current
+              : new THREE.Color(t.bg);
       if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
       else scene.fog = new THREE.FogExp2(t.bg, 0.006);
     }
@@ -961,45 +1062,46 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
 
     // Studio lights, image-based lighting, embers, exhaust-header glow and flame palette follow the theme
     const look = LIGHT_LOOK[theme];
+    lookTargetRef.current = look;
     const lights = lightsRef.current;
-    if (lights) {
-      lights.ambient.color.setHex(look.ambient[0]);
-      lights.ambient.intensity = look.ambient[1];
-      lights.key.color.setHex(look.key[0]);
-      lights.key.intensity = look.key[1];
-      lights.fill.color.setHex(look.fill[0]);
-      lights.fill.intensity = look.fill[1];
-      lights.rim.color.setHex(look.rim[0]);
-      lights.rim.intensity = look.rim[1];
-      lights.rimA.color.setHex(look.rimA[0]);
-      lights.rimA.intensity = look.rimA[1];
-      lights.rimB.color.setHex(look.rimB[0]);
-      lights.rimB.intensity = look.rimB[1];
-      lights.under.intensity = look.under;
-      lights.under.color.setHex(look.underColor);
+    if (lights && lookSnapRef.current) {
+      lookSnapRef.current = false; // first application snaps; later theme / thermal-stage changes glide in the render loop
+      easeLight(lights.ambient, look.ambient, 1);
+      easeLight(lights.key, look.key, 1);
+      easeLight(lights.fill, look.fill, 1);
+      easeLight(lights.rim, look.rim, 1);
+      easeLight(lights.rimA, look.rimA, 1);
+      easeLight(lights.rimB, look.rimB, 1);
+      easeLight(lights.under, [look.underColor, look.under], 1);
     }
     scene.environmentIntensity = look.env;
     const motes = embersRef.current;
     if (motes) {
-      motes.visible = theme === 'red' || theme === 'moss';
+      motes.visible = theme === 'red' || theme === 'moss' || theme === 'amber';
       // Red Room: crimson embers. Moss Green: floating emerald + golden dust motes (per-mote vertex tint).
       const mat = motes.material as THREE.PointsMaterial;
-      mat.color.setHex(theme === 'moss' ? 0xffffff : 0xff4a5a);
+      mat.color.setHex(theme === 'moss' || theme === 'amber' ? 0xffffff : 0xff4a5a);
       const col = motes.geometry.getAttribute('color') as THREE.BufferAttribute;
       for (let i = 0; i < col.count; i++) {
         if (theme === 'moss') {
           const gold = i % 3 === 0;
           col.setXYZ(i, gold ? 0.98 : 0.29, gold ? 0.75 : 0.87, gold ? 0.14 : 0.5);
+        } else if (theme === 'amber') {
+          const pale = i % 3 === 0;
+          col.setXYZ(i, pale ? 0.99 : 0.96, pale ? 0.83 : 0.62, pale ? 0.3 : 0.04);
         } else {
           col.setXYZ(i, 1, 1, 1);
         }
       }
       col.needsUpdate = true;
     }
-    if (materialsRef.current) applyRedRoomMaterials(materialsRef.current, theme === 'red', theme === 'moss');
+    if (materialsRef.current) applyRedRoomMaterials(materialsRef.current, theme === 'red', theme === 'moss', theme === 'amber', theme === 'christmas');
     visualizerRef.current?.setRedRoom(theme === 'red');
     visualizerRef.current?.setMoss(theme === 'moss'); // emerald-gold combustion
     visualizerRef.current?.setSpace(theme === 'dark'); // ion-blue plasma combustion
+    visualizerRef.current?.setAmber(theme === 'amber'); // Ultra caution: amber-gold combustion
+    visualizerRef.current?.setChristmas(theme === 'christmas'); // golden-red combustion
+    if (snowRef.current) snowRef.current.visible = theme === 'christmas';
     if (starsRef.current) starsRef.current.visible = space;
     renderer.toneMappingExposure = t.exposure;
     if (floorMatRef.current) floorMatRef.current.opacity = t.floorOpacity;

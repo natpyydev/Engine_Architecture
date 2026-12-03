@@ -46,6 +46,44 @@ const RED_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
   [3650, new THREE.Color(0xff6b81)],
 ];
 
+// Ultra caution palette: warm amber / gold combustion
+const AMBER_FLAME_OUTER_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x4a2a02)],
+  [1800, new THREE.Color(0xb45309)],
+  [2700, new THREE.Color(0xf59e0b)],
+  [3200, new THREE.Color(0xfbbf24)],
+  [3650, new THREE.Color(0xfef3c7)],
+];
+const AMBER_FLAME_CORE_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0xfbbf24)],
+  [2700, new THREE.Color(0xfff1c2)],
+  [3650, new THREE.Color(0xfffbeb)],
+];
+const AMBER_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x92400e)],
+  [2700, new THREE.Color(0xf59e0b)],
+  [3650, new THREE.Color(0xfde68a)],
+];
+
+// Christmas palette: warm golden-red combustion
+const XMAS_FLAME_OUTER_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x4a0a10)],
+  [1800, new THREE.Color(0xb91c1c)],
+  [2700, new THREE.Color(0xef4444)],
+  [3200, new THREE.Color(0xfbbf24)],
+  [3650, new THREE.Color(0xfef3c7)],
+];
+const XMAS_FLAME_CORE_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0xfbbf24)],
+  [2700, new THREE.Color(0xfff1c2)],
+  [3650, new THREE.Color(0xffffff)],
+];
+const XMAS_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x7f1d1d)],
+  [2700, new THREE.Color(0xef4444)],
+  [3650, new THREE.Color(0xfbbf24)],
+];
+
 // Deep Space palette (Night/Dark theme): ion-blue plasma combustion
 const SPACE_FLAME_OUTER_STOPS: [number, THREE.Color][] = [
   [1200, new THREE.Color(0x0b2a66)],
@@ -108,6 +146,8 @@ export class FlowVisualizer {
   private redRoom = false;
   private space = false;
   private moss = false;
+  private amber = false;
+  private christmas = false;
   private heatInputPct: number = 100;
   private flameBrightness: number = 1;
   private flameWidth: number = 1;
@@ -156,6 +196,20 @@ export class FlowVisualizer {
     this.applyHeatVisuals();
   }
 
+  /** Ultra caution: warm amber / gold flames, sparks and exhaust puffs. */
+  public setAmber(on: boolean) {
+    if (on === this.amber) return;
+    this.amber = on;
+    this.applyHeatVisuals();
+  }
+
+  /** Christmas theme: warm golden-red combustion glow. */
+  public setChristmas(on: boolean) {
+    if (on === this.christmas) return;
+    this.christmas = on;
+    this.applyHeatVisuals();
+  }
+
   private applyHeatVisuals() {
     const h = this.heatInputPct / 100;
     const peakK = getPeakCombustionTempK(this.heatInputPct);
@@ -164,15 +218,17 @@ export class FlowVisualizer {
 
     const red = this.redRoom;
     const moss = !red && this.moss;
-    const space = !red && !moss && this.space;
-    const outerStops = red ? RED_FLAME_OUTER_STOPS : moss ? MOSS_FLAME_OUTER_STOPS : space ? SPACE_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS;
-    const coreStops = red ? RED_FLAME_CORE_STOPS : moss ? MOSS_FLAME_CORE_STOPS : space ? SPACE_FLAME_CORE_STOPS : FLAME_CORE_STOPS;
-    const lightStops = red ? RED_FLAME_LIGHT_STOPS : moss ? MOSS_FLAME_LIGHT_STOPS : space ? SPACE_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS;
+    const amber = !red && !moss && this.amber;
+    const xmas = !red && !moss && !amber && this.christmas;
+    const space = !red && !moss && !amber && !xmas && this.space;
+    const outerStops = red ? RED_FLAME_OUTER_STOPS : moss ? MOSS_FLAME_OUTER_STOPS : amber ? AMBER_FLAME_OUTER_STOPS : xmas ? XMAS_FLAME_OUTER_STOPS : space ? SPACE_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS;
+    const coreStops = red ? RED_FLAME_CORE_STOPS : moss ? MOSS_FLAME_CORE_STOPS : amber ? AMBER_FLAME_CORE_STOPS : xmas ? XMAS_FLAME_CORE_STOPS : space ? SPACE_FLAME_CORE_STOPS : FLAME_CORE_STOPS;
+    const lightStops = red ? RED_FLAME_LIGHT_STOPS : moss ? MOSS_FLAME_LIGHT_STOPS : amber ? AMBER_FLAME_LIGHT_STOPS : xmas ? XMAS_FLAME_LIGHT_STOPS : space ? SPACE_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS;
     this.flameOuterMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(outerStops, peakK, this.tmpColor)));
     this.flameCoreMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(coreStops, peakK, this.tmpColor)));
     this.chamberLights.forEach((l) => l.color.copy(gradientColor(lightStops, peakK, this.tmpColor)));
-    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : moss ? 0xfde68a : space ? 0x9be7ff : 0xa5b4fc));
-    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : moss ? 0x34d399 : space ? 0x6d8dff : 0xb91c1c));
+    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : moss ? 0xfde68a : amber ? 0xfcd34d : xmas ? 0xfde68a : space ? 0x9be7ff : 0xa5b4fc));
+    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : moss ? 0x34d399 : amber ? 0xf59e0b : xmas ? 0xef4444 : space ? 0x6d8dff : 0xb91c1c));
   }
 
   /** Position of the cylinder head, spark plug and bank angle for one cylinder. */

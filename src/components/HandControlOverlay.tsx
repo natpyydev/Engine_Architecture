@@ -11,7 +11,7 @@ import {
   LandmarkSmoother,
 } from '../vision/handTracker';
 import { isMobileDevice } from '../three/deviceProfile';
-import { Theme, useTheme } from '../theme';
+import { VisualTheme as Theme, useTheme } from '../theme';
 
 export type HandViewMode = 'ar' | 'pip';
 
@@ -38,6 +38,8 @@ const PALETTE: Record<Theme, SkeletonPalette> = {
   light: { line: '8,145,178', glow: '37,99,235', joint: '165,243,252', tip: '255,255,255', accent: '37,99,235' },
   red: { line: '255,30,66', glow: '255,30,66', joint: '255,107,129', tip: '255,228,232', accent: '255,107,129' },
   moss: { line: '74,222,128', glow: '74,222,128', joint: '134,239,172', tip: '220,252,231', accent: '134,239,172' }, // Moss Green: vibrant emerald #4ade80
+  amber: { line: '245,158,11', glow: '245,158,11', joint: '252,211,77', tip: '254,243,199', accent: '252,211,77' }, // Ultra caution: warm amber #f59e0b
+  christmas: { line: '251,191,36', glow: '239,68,68', joint: '239,68,68', tip: '255,244,214', accent: '251,191,36' }, // gold #fbbf24 skeleton, crimson #ef4444 joints / glow
 };
 
 /** Position of a landmark along its finger (1 = knuckle ... 4 = tip; 0 = wrist) for the line taper. */
@@ -98,7 +100,7 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
   actionsRef.current = actions;
   const modeRef = useRef(mode);
   modeRef.current = mode;
-  const { theme } = useTheme();
+  const { visualTheme: theme } = useTheme(); // Ultra resolves to moss / amber / red from the live thermal state
   const themeRef = useRef<Theme>(theme);
   themeRef.current = theme;
 
@@ -255,7 +257,7 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
       ctx.shadowColor = `rgba(${pal.glow},${active ? 0.7 : 0.35})`;
       ctx.shadowBlur = mobile ? 4 : 10;
       roundRect(ctx, px, py, pw, ph, ph / 2);
-      ctx.fillStyle = themeRef.current === 'red' ? 'rgba(14,3,6,0.82)' : themeRef.current === 'moss' ? 'rgba(5,14,9,0.82)' : themeRef.current === 'dark' ? 'rgba(5,9,22,0.78)' : 'rgba(6,10,18,0.78)';
+      ctx.fillStyle = themeRef.current === 'red' ? 'rgba(14,3,6,0.82)' : themeRef.current === 'moss' ? 'rgba(5,14,9,0.82)' : themeRef.current === 'amber' ? 'rgba(18,11,3,0.82)' : themeRef.current === 'christmas' ? 'rgba(6,18,12,0.84)' : themeRef.current === 'dark' ? 'rgba(5,9,22,0.78)' : 'rgba(6,10,18,0.78)';
       ctx.fill();
       ctx.restore();
       ctx.lineWidth = 1.2;

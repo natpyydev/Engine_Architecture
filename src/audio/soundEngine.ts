@@ -9,12 +9,32 @@
  *      Red Room BGM             (Red Room theme) slow sub-bass + velvety dark R&B / synthwave chords, reverb + tape delay
  *      Moss Green BGM           (Moss Green theme) warm electric-piano chords, soft pad and water-drop chimes: calm nature-lab mood
  *      Deep Space BGM           (Night / Dark theme) ethereal space-ambient pad: slow cosmic swells, shimmering high harmonics
+ *      Christmas BGM            (Christmas theme) public/christmas-bgm.mp3 via HTMLAudioElement (loop, volume 0.35); synthesized celesta bells if it fails to load
  *   3. UI SFX                   mechanical click on buttons / tabs / selects / toggles, throttled ratchet tick on sliders
  *
+ * Only the Christmas theme plays a file (the optional public/christmas-bgm.mp3); everything else is synthesised.
  * Three independent channels (engine, bgm, sfx), persisted in localStorage. The AudioContext is created and
  * resumed on the first user gesture (iOS, Android WebView and Chrome autoplay policies) and suspended while the
  * page / app is in the background.
  */
+
+import type { VisualTheme } from '../theme';
+
+type BgmKind = 'red' | 'moss' | 'space' | 'lab' | 'xmas';
+
+/** Christmas BGM: balanced background level so V8 engine SFX and TTS voice stay clear. */
+const XMAS_MP3_VOLUME = 0.35;
+/** Celesta fallback melody (MIDI, 0 = rest): a slow, sparse jingle in C major. */
+const XMAS_MELODY = [76, 0, 76, 0, 76, 0, 0, 0, 76, 0, 76, 0, 76, 0, 0, 0, 76, 79, 72, 0, 74, 76, 0, 0, 0, 0, 0, 0, 77, 0, 77, 0, 77, 0, 77, 76, 0, 76, 0, 76, 76, 74, 0, 74, 76, 0, 74, 0, 79, 0, 0, 0, 0, 0, 0, 0];
+const XMAS_STEP = 0.36;
+interface XmasBellGraph {
+  bus: GainNode;
+  delay: DelayNode;
+  nodes: AudioNode[];
+  timer: number;
+  nextAt: number;
+  step: number;
+}
 
 export type AudioChannel = 'engine' | 'bgm' | 'sfx';
 export interface AudioSettings {
@@ -233,6 +253,9 @@ class SoundEngine {
   private mossMode = false;
   private mossBgm: MossBgmGraph | null = null;
   private spaceBgm: SpaceBgmGraph | null = null;
+  private xmasMode = false;
+  private xmasAudio: HTMLAudioElement | null = null;
+  private xmasBells: XmasBellGraph | null = null;
   private timeScale = 1; // slow-motion target (pops are muted below 1)
   private tsSmooth = 1; // smoothed copy that drives pitch so speed changes glide
 
@@ -274,24 +297,26 @@ class SoundEngine {
     this.refreshBgmTheme();
   }
 
-  /** Picks the BGM that belongs to the UI theme in one step (no double restart when switching themes). */
-  setAmbience(theme: 'dark' | 'light' | 'red' | 'moss'): void {
+  /** Picks the BGM that belongs to the visual theme in one step (Ultra passes moss / amber / red from its thermal state). */
+  setAmbience(theme: VisualTheme): void {
     const red = theme === 'red';
     const space = theme === 'dark';
-    const moss = theme === 'moss';
-    if (this.redRoom === red && this.spaceMode === space && this.mossMode === moss) return;
+    const moss = theme === 'moss' || theme === 'amber'; // Ultra normal + caution keep the Moss Green organic BGM
+    const xmas = theme === 'christmas';
+    if (this.redRoom === red && this.spaceMode === space && this.mossMode === moss && this.xmasMode === xmas) return;
     this.redRoom = red;
     this.spaceMode = space;
     this.mossMode = moss;
+    this.xmasMode = xmas;
     this.refreshBgmTheme();
   }
 
-  private wantedBgm(): 'red' | 'moss' | 'space' | 'lab' {
-    return this.redRoom ? 'red' : this.mossMode ? 'moss' : this.spaceMode ? 'space' : 'lab';
+  private wantedBgm(): BgmKind {
+    return this.redRoom ? 'red' : this.xmasMode ? 'xmas' : this.mossMode ? 'moss' : this.spaceMode ? 'space' : 'lab';
   }
 
-  private runningBgm(): 'red' | 'moss' | 'space' | 'lab' | null {
-    return this.redBgm ? 'red' : this.mossBgm ? 'moss' : this.spaceBgm ? 'space' : this.bgm ? 'lab' : null;
+  private runningBgm(): BgmKind | null {
+    return this.redBgm ? 'red' : this.xmasAudio || this.xmasBells ? 'xmas' : this.mossBgm ? 'moss' : this.spaceBgm ? 'space' : this.bgm ? 'lab' : null;
   }
 
   /** Restarts the music only if the running track is not the one the current theme wants. */
@@ -344,6 +369,7 @@ class SoundEngine {
 
   private onGesture = (): void => {
     this.unlock();
+    this.resumeXmasAudio(); // retry the MP3 if autoplay was blocked before the first gesture
   };
 
   /** Public hook for a button click (e.g. the intro's "Launch Lab"): creates / resumes the AudioContext inside that gesture. */
@@ -425,6 +451,9 @@ class SoundEngine {
   }
 
   private onVisibility = (): void => {
+    // Christmas MP3 is a plain media element (not on the AudioContext): pause it when the tab / app goes to the background
+    if (document.hidden) this.xmasAudio?.pause();
+    else this.resumeXmasAudio();
     const ctx = this.ctx;
     if (!ctx) return;
     if (document.hidden) {
@@ -436,6 +465,7 @@ class SoundEngine {
   };
 
   private onPageHide = (): void => {
+    this.xmasAudio?.pause();
     if (this.ctx) void this.ctx.suspend().catch(() => {});
   };
 
@@ -740,6 +770,7 @@ class SoundEngine {
     const running = this.runningBgm();
     if (running && running !== want) this.stopBgm();
     if (want === 'red') this.startRedBgm();
+    else if (want === 'xmas') this.startXmasBgm();
     else if (want === 'moss') this.startMossBgm();
     else if (want === 'space') this.startSpaceBgm();
     else this.startLabBgm();
@@ -1388,6 +1419,142 @@ class SoundEngine {
     }, 1200);
   }
 
+  /* ---------------------------------------------------------------- Christmas BGM */
+
+  /** Plays public/christmas-bgm.mp3 on loop; any load / decode failure falls back to synthesized celesta bells. */
+  private startXmasBgm(): void {
+    if (this.xmasAudio || this.xmasBells) {
+      this.resumeXmasAudio();
+      return;
+    }
+    if (typeof Audio === 'undefined') {
+      this.startXmasBells();
+      return;
+    }
+    const a = new Audio(`${import.meta.env.BASE_URL}christmas-bgm.mp3`);
+    a.loop = true;
+    a.volume = XMAS_MP3_VOLUME;
+    a.preload = 'auto';
+    a.addEventListener('error', () => this.xmasFallback(a));
+    this.xmasAudio = a;
+    if (document.hidden) return; // starts when the app comes back to the foreground
+    a.play().catch((err: unknown) => {
+      // Autoplay blocked: keep the element, the next gesture retries. Anything else (404, bad format): bells.
+      if ((err as { name?: string } | null)?.name !== 'NotAllowedError') this.xmasFallback(a);
+    });
+  }
+
+  private resumeXmasAudio(): void {
+    const a = this.xmasAudio;
+    if (!a || document.hidden || !this.settings.bgm || !a.paused) return;
+    a.play().catch(() => {});
+  }
+
+  private xmasFallback(failed: HTMLAudioElement): void {
+    if (this.xmasAudio !== failed) return;
+    failed.pause();
+    failed.removeAttribute('src');
+    failed.load();
+    this.xmasAudio = null;
+    if (this.settings.bgm && this.xmasMode && this.ctx && this.unlocked) this.startXmasBells();
+  }
+
+  private startXmasBells(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || this.xmasBells) return;
+    const t = ctx.currentTime;
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(0, t);
+    bus.gain.setTargetAtTime(0.5, t, 1.0);
+    bus.connect(this.master);
+    const delay = ctx.createDelay(1.5);
+    delay.delayTime.value = XMAS_STEP * 1.5;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.34;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.4;
+    delay.connect(fb);
+    fb.connect(delay);
+    delay.connect(wet);
+    wet.connect(bus);
+    const g: XmasBellGraph = { bus, delay, nodes: [bus, delay, fb, wet], timer: 0, nextAt: t + 0.4, step: 0 };
+    g.timer = window.setInterval(() => this.xmasBellTick(), 250);
+    this.xmasBells = g;
+    this.xmasBellTick();
+  }
+
+  private xmasBellTick(): void {
+    const g = this.xmasBells;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    while (g.nextAt < ctx.currentTime + 1.2) {
+      const note = XMAS_MELODY[g.step % XMAS_MELODY.length];
+      if (note > 0) this.xmasBell(g.nextAt, note);
+      g.nextAt += XMAS_STEP;
+      g.step++;
+    }
+  }
+
+  /** One celesta bell: sine fundamental + soft octave, fast attack, long decay. */
+  private xmasBell(at: number, midi: number): void {
+    const g = this.xmasBells;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    const f = 440 * Math.pow(2, (midi - 69) / 12);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, at);
+    env.gain.exponentialRampToValueAtTime(0.09, at + 0.008);
+    env.gain.exponentialRampToValueAtTime(0.0001, at + 1.8);
+    const o1 = ctx.createOscillator();
+    o1.type = 'sine';
+    o1.frequency.value = f;
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.value = f * 2;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.3;
+    o1.connect(env);
+    o2.connect(g2);
+    g2.connect(env);
+    env.connect(g.bus);
+    env.connect(g.delay);
+    o1.start(at);
+    o2.start(at);
+    o1.stop(at + 1.9);
+    o2.stop(at + 1.9);
+    o1.onended = () => {
+      env.disconnect();
+      g2.disconnect();
+    };
+  }
+
+  private stopXmasBgm(): void {
+    const a = this.xmasAudio;
+    if (a) {
+      this.xmasAudio = null;
+      a.pause();
+      a.removeAttribute('src');
+      a.load();
+    }
+    const g = this.xmasBells;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    this.xmasBells = null;
+    window.clearInterval(g.timer);
+    const t = ctx.currentTime;
+    g.bus.gain.cancelScheduledValues(t);
+    g.bus.gain.setTargetAtTime(0, t, 0.2);
+    window.setTimeout(() => {
+      for (const n of g.nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 1200);
+  }
+
   /* ---------------------------------------------------------------- Moss Green BGM */
 
   private startMossBgm(): void {
@@ -1658,6 +1825,7 @@ class SoundEngine {
   }
 
   private stopBgm(): void {
+    this.stopXmasBgm();
     this.stopRedBgm();
     this.stopMossBgm();
     this.stopSpaceBgm();

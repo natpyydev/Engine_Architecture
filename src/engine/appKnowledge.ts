@@ -19,8 +19,13 @@ export const APP_GESTURES =
   'Tip: keep your hand fully inside the camera view with good light. The readout pill and the 21-point hand skeleton show what the app sees.';
 
 export const APP_THEMES =
-  'There are 4 themes in the top-right switcher: Light, Deep Space (dark), Red Room and Moss Green. Each theme changes the colours of the panels, the 3D studio, the combustion glow and the hand skeleton, ' +
-  'and each has its own background music (Deep Space ambient pad, Red Room dark synth, Moss Green warm electric-piano nature-lab pad).';
+  'There are 6 themes in the top-right switcher: Deep Space (dark), Light, Red Room, Moss Green, Ultra and Christmas. Each theme changes the colours of the panels, the 3D studio, the combustion glow, the hand skeleton and the P-V diagram, ' +
+  'and most have their own background music (Deep Space ambient pad, Red Room dark synth, Moss Green warm electric-piano nature-lab pad). ' +
+  'Ultra is the thermal-reactive theme: it watches the live thermal stress ratio (cylinder wall temperature divided by the material service limit). ' +
+  'Below 0.75 it uses the Moss Green look and music; from 0.75 up to 1.0 (caution) the accents, 3D rim lighting, flames, P-V curve and hand skeleton shift to warm amber / gold (#f59e0b); ' +
+  'at 1.0 or more (overheat) everything, including the music, turns into the Red Room crimson alert (#ff1e42), and it cools back down automatically when the wall temperature drops. Try it with the Thermal Overheat preset. ' +
+  'Christmas is a festive December theme: deep pine-evergreen surfaces, crimson and gold accents, snow-white text, gently falling 3D snowflakes around the engine, golden-red combustion glow, ' +
+  'a gold and crimson hand skeleton and P-V curve, and a Christmas music track (turn Music on; it pauses when you switch theme or leave the app).';
 
 export const APP_PRESETS =
   'Quick Presets (top of the control panel) set RPM, heat input Q_in, displacement and cylinder material in one click: ' +
@@ -37,8 +42,8 @@ export const APP_FEATURES =
   '(5) Presentation Mode: press H (desktop) to hide the panels for live demos. ' +
   '(6) Auto-Orbit: the camera slowly circles the engine for showcasing. ' +
   '(7) Results panel and live P-V diagram with efficiency, net work, power, wall temperature and bore growth. ' +
-  '(8) Four themes: Light, Deep Space, Red Room, Moss Green. ' +
-  '(9) Procedural audio, all synthesised in the browser with no audio files: V8 engine sound, theme background music (BGM) and sound effects, plus text-to-speech so the tutor can read answers aloud. ' +
+  '(8) Six themes: Deep Space, Light, Red Room, Moss Green, Ultra (thermal-reactive: green, amber, then crimson as the wall heats up) and Christmas. ' +
+  '(9) Procedural audio, synthesised in the browser: V8 engine sound, theme background music (BGM; the Christmas theme plays a bundled MP3) and sound effects, plus text-to-speech so the tutor can read answers aloud. ' +
   '(10) The AI Tutor (this assistant) works offline with a built-in knowledge base, and can use an optional downloaded language model.';
 
 /** Compact version for the small language model's system prompt. */
@@ -48,7 +53,7 @@ export const APP_PROMPT_FACTS =
   'It simulates an interactive 3D four-stroke V8 Otto-cycle engine with real-time thermodynamics, conduction and thermal expansion, fully offline. ' +
   'Hand gestures (webcam): open hand with 4+ fingers moving up/down = engine RPM/throttle 500-7000; one-hand pinch (thumb+index) and drag = orbit the camera; ' +
   'two hands moving apart/together = Explode View 0-100%; thumbs up or peace sign (2 fingers) = shift gear up (+1); closed fist held about 0.6 s = play/pause. ' +
-  'Features: 6-speed gearbox (E shifts up, Q shifts down), view modes Normal/Cutaway/Exploded, 4 themes (Light, Deep Space, Red Room, Moss Green), ' +
-  'slow motion 0.25x/0.5x/1x, Presentation Mode (H key), Auto-Orbit, procedural V8 engine sound, theme BGM and text-to-speech, ' +
+  'Features: 6-speed gearbox (E shifts up, Q shifts down), view modes Normal/Cutaway/Exploded, 6 themes (Deep Space, Light, Red Room, Moss Green, Ultra thermal-reactive green/amber/crimson, Christmas), ' +
+  'slow motion 0.25x/0.5x/1x, Presentation Mode (H key), Auto-Orbit, procedural V8 engine sound, theme BGM (Christmas plays an MP3) and text-to-speech, ' +
   'and 4 Quick Presets: Cold Idle (900 rpm, 40% heat, 3.5 L, Cast Iron), Peak Efficiency (3500 rpm, 100%, 5.0 L, Aluminum), ' +
   'Thermal Overheat (6500 rpm, 150%, 6.5 L, Titanium), High Conduction (2800 rpm, 120%, 4.97 L, Aluminum, highest k).';

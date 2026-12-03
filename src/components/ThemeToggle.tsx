@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flame, Leaf, Moon, Sun } from 'lucide-react';
+import { Flame, Leaf, Moon, Snowflake, Sun, Thermometer } from 'lucide-react';
 import { Theme, useTheme } from '../theme';
 
 const OPTIONS: { id: Theme; label: string; icon: React.ReactNode }[] = [
@@ -7,9 +7,11 @@ const OPTIONS: { id: Theme; label: string; icon: React.ReactNode }[] = [
   { id: 'light', label: 'Light', icon: <Sun className="w-[18px] h-[18px]" aria-hidden="true" /> },
   { id: 'red', label: 'Red Room', icon: <Flame className="w-[18px] h-[18px]" aria-hidden="true" /> },
   { id: 'moss', label: 'Moss Green', icon: <Leaf className="w-[18px] h-[18px]" aria-hidden="true" /> },
+  { id: 'ultra', label: 'Ultra', icon: <Thermometer className="w-[18px] h-[18px]" aria-hidden="true" /> },
+  { id: 'christmas', label: 'Christmas', icon: <Snowflake className="w-[18px] h-[18px]" aria-hidden="true" /> },
 ];
 
-/** Header switcher: Dark (default), Light, the atmospheric Red Room and the forest Moss Green theme. */
+/** Header switcher: Dark (default), Light, the atmospheric Red Room and the forest Moss Green theme, thermal-reactive Ultra and festive Christmas. */
 export const ThemeToggle: React.FC = () => {
   const { theme, setTheme } = useTheme();
   return (
