@@ -39,6 +39,8 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+        env:
+          npm_config_onnxruntime_node_install_cuda: skip
 
       - name: Build web app (native base path)
         run: npm run build
@@ -101,6 +103,8 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+        env:
+          npm_config_onnxruntime_node_install_cuda: skip
 
       - name: Build Windows installers
         uses: tauri-apps/tauri-action@v0
@@ -141,6 +145,8 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+        env:
+          npm_config_onnxruntime_node_install_cuda: skip
 
       - name: Build macOS Universal DMG
         uses: tauri-apps/tauri-action@v0
