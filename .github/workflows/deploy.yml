@@ -33,6 +33,8 @@ jobs:
 
       - name: Install Dependencies
         run: npm install
+        env:
+          npm_config_onnxruntime_node_install_cuda: skip
 
       - name: Build Application
         run: npm run build
