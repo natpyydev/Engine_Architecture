@@ -9,17 +9,23 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "cap:sync": "cap sync android",
-    "patch:android": "node scripts/patch-android-manifest.mjs"
+    "patch:android": "node scripts/patch-android-manifest.mjs",
+    "copy:ort": "node scripts/copy-ort-wasm.mjs",
+    "predev": "npm run copy:ort",
+    "prebuild": "npm run copy:ort",
+    "postinstall": "node scripts/copy-ort-wasm.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.4.0",
     "@capacitor/core": "^7.4.0",
+    "@huggingface/transformers": "^3.7.0",
     "lucide-react": "^0.453.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "three": "^0.169.0"
   },
   "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
     "@capacitor/cli": "^7.4.0",
     "@tauri-apps/cli": "^2",
     "@types/react": "^18.3.11",

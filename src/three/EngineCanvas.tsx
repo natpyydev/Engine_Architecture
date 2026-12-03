@@ -11,6 +11,7 @@ import { EngineParams, CylinderMaterialId } from '../engine/engineParams';
 import { getWallThermalState, WALL_MODEL } from '../engine/thermodynamics';
 import { Camera } from 'lucide-react';
 import { Theme } from '../theme';
+import { getRenderProfile } from './deviceProfile';
 
 /** Scene colours per UI theme (the 3D scene follows the dark/light switch). */
 const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; floorOpacity: number; exposure: number }> = {
@@ -108,17 +109,21 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     camera.position.set(23, 21, 29);
     cameraRef.current = camera;
 
+    // Cheaper render budget on phones / tablets (see deviceProfile.ts)
+    const profile = getRenderProfile();
+
     // Renderer with Soft Shadows and High Dynamic Range Exposure
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: profile.antialias,
       alpha: true,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
+      // Desktop keeps the buffer; on mobile it is skipped (the screenshot button renders and reads in the same tick)
+      preserveDrawingBuffer: !profile.isMobile,
     });
     const initW = Math.max(10, container.clientWidth || window.innerWidth);
     const initH = Math.max(10, container.clientHeight || window.innerHeight);
     renderer.setSize(initW, initH, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxPixelRatio));
     renderer.domElement.className = 'w-full h-full block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -153,8 +158,7 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     const keyLight = new THREE.DirectionalLight(0xfffaed, 2.0);
     keyLight.position.set(14, 22, 14);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
+    keyLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 50;
     keyLight.shadow.camera.left = -15;
@@ -274,8 +278,13 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
     };
     container.addEventListener('mousemove', handlePointerMove);
 
-    // Render loop
-    let animId: number;
+    // Render loop. It is stopped completely (not just throttled) while the page / app is in the
+    // background and restarted when it comes back, so the GPU and CPU stay idle in the meantime.
+    let animId = 0;
+    let running = false;
+    // Wall thermal state only changes with the params object: compute it once per change, not per frame
+    let wallParams: EngineParams | null = null;
+    let wall = getWallThermalState(latestProps.current.engineParams);
     const animate = () => {
       animId = requestAnimationFrame(animate);
       controls.update();
@@ -301,7 +310,10 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
           appliedMaterialRef.current = p.engineParams.material;
         }
         // Wall-temperature heat map: blue at coolant temperature, red at the material limit
-        const wall = getWallThermalState(p.engineParams);
+        if (wallParams !== p.engineParams) {
+          wall = getWallThermalState(p.engineParams);
+          wallParams = p.engineParams;
+        }
         applyHeatMap(
           palette,
           (wall.wallTempK - WALL_MODEL.coolantTempK) / (wall.maxServiceTempK - WALL_MODEL.coolantTempK)
@@ -331,10 +343,23 @@ export const EngineCanvas: React.FC<EngineCanvasProps> = ({
 
       renderer.render(scene, camera);
     };
-    animate();
+    const startLoop = () => {
+      if (running) return;
+      running = true;
+      animId = requestAnimationFrame(animate);
+    };
+    const stopLoop = () => {
+      running = false;
+      cancelAnimationFrame(animId);
+    };
+    // visibilitychange also fires when the Android activity is paused / resumed (Capacitor WebView)
+    const handleVisibility = () => (document.hidden ? stopLoop() : startLoop());
+    document.addEventListener('visibilitychange', handleVisibility);
+    if (!document.hidden) startLoop();
 
     return () => {
-      cancelAnimationFrame(animId);
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('resize', handleResize);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);

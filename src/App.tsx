@@ -13,7 +13,8 @@ import {
 import { ViewMode } from './engine/types';
 import { ThemeToggle } from './components/ThemeToggle';
 import { useTheme } from './theme';
-import { Pause, Play, SlidersHorizontal, BarChart3 } from 'lucide-react';
+import { PhysicsAssistant } from './components/PhysicsAssistant';
+import { Pause, Play, SlidersHorizontal, BarChart3, Bot } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
 
@@ -36,6 +37,8 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<MobileTab>('controls'); // phones/tablets show one panel at a time
   const { theme } = useTheme();
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
+  const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
+  const closeAssistant = useCallback(() => setAssistantOpen(false), []);
 
   const handleChangeParams = useCallback((patch: Partial<EngineParams>) => {
     setParams((prev) => sanitizeEngineParams({ ...prev, ...patch }));
@@ -63,8 +66,20 @@ export const App: React.FC = () => {
       }
       frameId = requestAnimationFrame(tick);
     };
-    frameId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frameId);
+    // Stop ticking (and re-rendering React) while the page / Android app is in the background
+    const handleVisibility = () => {
+      cancelAnimationFrame(frameId);
+      if (!document.hidden) {
+        last = performance.now();
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    if (!document.hidden) frameId = requestAnimationFrame(tick);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      cancelAnimationFrame(frameId);
+    };
   }, []);
 
   const telemetry = useMemo(() => computeAllCylindersTelemetry(crankAngle, params), [crankAngle, params]);
@@ -99,6 +114,17 @@ export const App: React.FC = () => {
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <span className="hidden xl:inline text-[11px] text-fg-faint">Physics 2 Performance Task · Group 6</span>
+          <button
+            type="button"
+            onClick={() => setAssistantOpen((v) => !v)}
+            aria-expanded={assistantOpen}
+            aria-controls="physics-assistant"
+            title="Physics and thermodynamics tutor (works offline)"
+            className="inline-flex items-center justify-center gap-1.5 h-10 min-w-10 px-2.5 rounded-lg border border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover transition"
+          >
+            <Bot className="w-[18px] h-[18px] text-accent" aria-hidden="true" />
+            <span className="hidden sm:inline text-xs font-semibold">AI Tutor</span>
+          </button>
           <ThemeToggle />
         </div>
       </header>
@@ -161,6 +187,8 @@ export const App: React.FC = () => {
           </aside>
         </div>
       </div>
+
+      <PhysicsAssistant open={assistantOpen} onClose={closeAssistant} params={params} rpm={rpm} />
     </div>
   );
 };

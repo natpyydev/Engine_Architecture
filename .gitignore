@@ -24,3 +24,6 @@ dist-ssr
 *.sw?
 *.tmp
 .env*
+
+# ONNX Runtime wasm copied from node_modules by scripts/copy-ort-wasm.mjs (offline AI tutor)
+public/ort-wasm*
