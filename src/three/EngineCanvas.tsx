@@ -9,7 +9,8 @@ import { CylinderTelemetry, ViewMode } from '../engine/types';
 import { ENGINE_COMPONENTS } from '../engine/componentSpecs';
 import { EngineParams, CylinderMaterialId } from '../engine/engineParams';
 import { getWallThermalState, WALL_MODEL } from '../engine/thermodynamics';
-import { Camera, Orbit } from 'lucide-react';
+import { Camera, Orbit, X } from 'lucide-react';
+import { PART_ROLES, getPartThermal } from '../engine/partInspector';
 import { Theme } from '../theme';
 import { getRenderProfile } from './deviceProfile';
 
@@ -357,6 +358,9 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     tempK?: number;
   } | null>(null);
 
+  // Click-to-inspect: the part the user tapped (the card below reads live telemetry for it)
+  const [inspected, setInspected] = useState<{ componentId: string; cylId?: number } | null>(null);
+
   // The render loop reads the latest props from this ref (no re-subscribing every frame)
   const latestProps = useRef({ telemetryList, crankAngle, viewMode, explodedProgress, engineParams });
   latestProps.current = { telemetryList, crankAngle, viewMode, explodedProgress, engineParams };
@@ -680,6 +684,91 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     };
     container.addEventListener('mousemove', handlePointerMove);
 
+    // Click / tap to inspect: a press-release that did not drag (so it was not an orbit) picks a part
+    const PICK_ROOTS = ['Piston_', 'ConRod_', 'IntakeValves_', 'ExhaustValves_', 'SparkPlug_', 'HeaderBank_'];
+    let overlays: THREE.Mesh[] = [];
+    let highlightTimer = 0;
+    const clearHighlight = () => {
+      window.clearTimeout(highlightTimer);
+      for (const o of overlays) {
+        o.parent?.remove(o);
+        (o.material as THREE.Material).dispose();
+      }
+      overlays = [];
+    };
+    const highlight = (root: THREE.Object3D, onlyComponent?: string) => {
+      clearHighlight();
+      const rgb = getComputedStyle(document.documentElement).getPropertyValue('--c-accent').trim().split(/\s+/).map(Number);
+      const color = new THREE.Color(rgb.length === 3 && rgb.every(Number.isFinite) ? `rgb(${rgb.join(',')})` : '#38bdf8');
+      const meshes: THREE.Mesh[] = [];
+      root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh && m.visible && !m.userData.inspectOverlay && (!onlyComponent || m.userData.componentId === onlyComponent)) meshes.push(m);
+      });
+      for (const m of meshes) {
+        const mat = new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 0.5,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        const ov = new THREE.Mesh(m.geometry, mat);
+        ov.userData.inspectOverlay = true;
+        ov.raycast = () => {}; // the glow must never be picked or hovered itself
+        m.add(ov);
+        overlays.push(ov);
+      }
+      highlightTimer = window.setTimeout(clearHighlight, 2200);
+    };
+
+    let down: { id: number; x: number; y: number; t: number } | null = null;
+    const handleDown = (e: PointerEvent) => {
+      // a second finger means pinch-zoom / two-finger orbit, never a click
+      down = down ? null : { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
+    };
+    const handleUp = (e: PointerEvent) => {
+      const d = down;
+      down = null;
+      if (!d || d.id !== e.pointerId || !cameraRef.current || !assemblyRef.current) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6 || performance.now() - d.t > 600) return; // it was a drag / long press
+      const rect = container.getBoundingClientRect();
+      mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouseRef.current.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycasterRef.current.setFromCamera(mouseRef.current, cameraRef.current);
+      const hit = raycasterRef.current.intersectObjects(assemblyRef.current.root.children, true)[0];
+      if (!hit) {
+        clearHighlight();
+        return;
+      }
+      let comp: THREE.Object3D | null = hit.object;
+      while (comp && !comp.userData?.componentId && comp.parent) comp = comp.parent;
+      const componentId = comp?.userData?.componentId as string | undefined;
+      if (!comp || !componentId || !ENGINE_COMPONENTS[componentId]) {
+        clearHighlight();
+        return;
+      }
+      // Highlight the whole part: its named group (a piston, a rod, a valve pair...) or every crankshaft piece
+      let root: THREE.Object3D = comp;
+      for (let n: THREE.Object3D | null = hit.object; n; n = n.parent) {
+        if (PICK_ROOTS.some((r) => n!.name.startsWith(r))) {
+          root = n;
+          break;
+        }
+      }
+      if (componentId === 'crankshaft') highlight(assemblyRef.current.root, 'crankshaft');
+      else highlight(root);
+      setInspected({ componentId, cylId: comp.userData.cylId as number | undefined });
+    };
+    container.addEventListener('pointerdown', handleDown);
+    container.addEventListener('pointerup', handleUp);
+    container.addEventListener('pointercancel', () => {
+      down = null;
+    });
+
     // Render loop. It is stopped completely (not just throttled) while the page / app is in the
     // background and restarted when it comes back, so the GPU and CPU stay idle in the meantime.
     let animId = 0;
@@ -821,6 +910,9 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       container.removeEventListener('mousemove', handlePointerMove);
+      container.removeEventListener('pointerdown', handleDown);
+      container.removeEventListener('pointerup', handleUp);
+      clearHighlight();
       controlsRef.current = null;
       lightsRef.current = null;
       embersRef.current = null;
@@ -942,6 +1034,72 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
         </div>
       )}
 
+      {/* Click-to-inspect card (live values for the part the user tapped) */}
+      {inspected && (() => {
+        const spec = ENGINE_COMPONENTS[inspected.componentId];
+        if (!spec) return null;
+        const th = getPartThermal(inspected.componentId, engineParams);
+        const cyl = inspected.cylId ? telemetryList.find((c) => c.id === inspected.cylId) : undefined;
+        const um = Math.abs(th.dLum) >= 100 ? th.dLum.toFixed(0) : th.dLum.toFixed(1);
+        return (
+          <div
+            role="region"
+            aria-label="Inspected engine part"
+            className="absolute bottom-16 left-3 z-20 w-[min(21rem,calc(100%-1.5rem))] max-h-[55%] overflow-y-auto bg-panel/95 border border-accent/60 rounded-xl p-3 shadow-2xl backdrop-blur text-xs font-sans"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="font-mono text-[10px] text-accent uppercase tracking-wider block">{spec.category}</span>
+                <span className="font-bold text-fg text-sm block leading-tight">
+                  {spec.name}
+                  {inspected.cylId ? ` (Cyl #${inspected.cylId})` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspected(null)}
+                aria-label="Close part info"
+                className="shrink-0 -mt-1 -mr-1 inline-flex items-center justify-center w-8 h-8 rounded-lg text-fg-muted hover:text-fg hover:bg-raised-hover"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11px] text-fg-soft leading-snug">
+              <span className="font-semibold text-fg">4-stroke role: </span>
+              {PART_ROLES[inspected.componentId] ?? spec.kinematicRole}
+            </p>
+            {cyl && (
+              <p className="mt-1.5 font-mono text-[11px] text-fg-soft">
+                Cyl #{cyl.id} now: <span className="text-accent font-semibold">{cyl.stroke}</span> stroke
+              </p>
+            )}
+            <div className="mt-2 space-y-0.5 font-mono text-[11px]">
+              {cyl && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-fg-muted">Gas T (live)</span>
+                  <span className="text-warm font-semibold">
+                    {cyl.tempKelvin.toFixed(0)} K · {(cyl.tempKelvin - 273.15).toFixed(0)} °C
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-fg-muted">T ({th.tempBasisLabel})</span>
+                <span className="text-warm font-semibold">
+                  {th.tempK.toFixed(0)} K · {(th.tempK - 273.15).toFixed(0)} °C
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-fg-muted">ΔL = α L₀ ΔT</span>
+                <span className="text-good font-semibold">{um} µm</span>
+              </div>
+            </div>
+            <p className="mt-1.5 text-[10px] text-fg-muted leading-snug">
+              α = {(th.alphaPerK * 1e6).toFixed(1)}×10⁻⁶ /K ({th.materialLabel}), L₀ = {th.l0Mm.toFixed(0)} mm ({th.l0Label}), ΔT = {th.dTK.toFixed(0)} K above 298 K.
+            </p>
+          </div>
+        );
+      })()}
+
       <button
         type="button"
         onClick={handleCaptureScreenshot}
@@ -990,7 +1148,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       </div>
 
       <div className="hidden lg:block absolute bottom-3 left-3 z-10 pointer-events-none text-[11px] text-fg-soft font-sans max-w-[45%] bg-panel/75 rounded-md px-2 py-1">
-        Drag to rotate · pinch or scroll to zoom
+        Drag to rotate · pinch or scroll to zoom · click a part to inspect
       </div>
     </div>
   );

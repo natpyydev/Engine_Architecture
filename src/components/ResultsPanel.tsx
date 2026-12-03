@@ -1,10 +1,66 @@
 import React, { useMemo } from 'react';
-import { EngineParams } from '../engine/engineParams';
+import { Download } from 'lucide-react';
+import { EngineParams, getDerivedGeometry, getTotalDisplacementL } from '../engine/engineParams';
+import { getCylinderMaterial } from '../engine/cylinderMaterials';
 import { getCycleSummary, getOperatingPoint, WALL_MODEL, FUEL } from '../engine/thermodynamics';
 
 interface ResultsPanelProps {
   params: EngineParams;
   rpm: number;
+  /** Current gearbox gear ('N' = neutral), included in the CSV export */
+  gear?: string | number;
+}
+
+const csvCell = (v: string | number): string => {
+  const t = String(v);
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+
+/** Builds the lab-data CSV (inputs + calculated outputs) from the same functions the panel uses. */
+function buildLabCsv(params: EngineParams, rpm: number, gear: string | number): string {
+  const s = getCycleSummary(params);
+  const op = getOperatingPoint(params, rpm);
+  const geo = getDerivedGeometry(params);
+  const mat = getCylinderMaterial(params.material);
+  const rows: (string | number)[][] = [
+    ['Section', 'Quantity', 'Value', 'Unit'],
+    ['Input', 'Gear', gear === 'N' ? 'N (Neutral)' : gear, ''],
+    ['Input', 'Engine speed', rpm.toFixed(0), 'rpm'],
+    ['Input', 'Heat input', params.heatInputPct.toFixed(0), '% of baseline'],
+    ['Input', 'Displacement', getTotalDisplacementL(params).toFixed(2), 'L'],
+    ['Input', 'Cylinder material', mat.label, ''],
+    ['Input', 'Thermal conductivity k', mat.conductivityWmK, 'W/(m*K)'],
+    ['Output', 'Bore', params.boreMm.toFixed(1), 'mm'],
+    ['Output', 'Stroke', params.strokeMm.toFixed(1), 'mm'],
+    ['Output', 'Compression ratio', geo.compressionRatio.toFixed(1), ':1'],
+    ['Output', 'Heat input Q_in (per cylinder, per cycle)', s.qInJ.toFixed(1), 'J'],
+    ['Output', 'Heat rejected Q_out', s.qOutJ.toFixed(1), 'J'],
+    ['Output', 'Net work W_net', s.netWorkJ.toFixed(1), 'J'],
+    ['Output', 'Thermal efficiency', (s.etaIndicated * 100).toFixed(2), '%'],
+    ['Output', 'Heat-loss fraction', s.lossFraction.toFixed(3), ''],
+    ['Output', 'Indicated power', op.indicatedPowerKw.toFixed(1), 'kW'],
+    ['Output', 'Indicated power', (op.indicatedPowerKw * 1.34102).toFixed(1), 'hp'],
+    ['Output', 'Indicated torque', s.indicatedTorqueNm.toFixed(0), 'N*m'],
+    ['Output', 'Peak gas temperature', s.peakTempK.toFixed(0), 'K'],
+    ['Output', 'Peak gas pressure', s.peakPressureBar.toFixed(0), 'bar'],
+    ['Output', 'Wall temperature', s.wall.wallTempK.toFixed(0), 'K'],
+    ['Output', 'Conductive heat flux through wall (heat loss)', s.wall.heatFluxKWm2.toFixed(0), 'kW/m2'],
+    ['Output', 'Margin to material limit', s.wall.marginK.toFixed(0), 'K'],
+    ['Output', 'Wall status', s.wall.status, ''],
+    ['Output', 'Bore growth (thermal expansion)', s.wall.boreGrowthMm.toFixed(3), 'mm'],
+  ];
+  return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+function downloadCsv(csv: string): void {
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'physics-engine-lab-data.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const STATUS = {
@@ -80,7 +136,7 @@ export const TelemetryPill: React.FC<{ params: EngineParams; rpm: number; gear: 
  * Every number here comes from src/engine/thermodynamics.ts.
  * Per-cylinder values are for ONE cylinder and ONE four-stroke cycle at full load.
  */
-export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm }) => {
+export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 'N' }) => {
   const s = useMemo(() => getCycleSummary(params), [params]);
   const op = useMemo(() => getOperatingPoint(params, rpm), [params, rpm]);
   const st = STATUS[s.wall.status];
@@ -89,6 +145,18 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm }) => {
 
   return (
     <div>
+      <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-line">
+        <h2 className="text-sm font-bold text-fg">Results</h2>
+        <button
+          type="button"
+          onClick={() => downloadCsv(buildLabCsv(params, rpm, gear))}
+          title="Download the current inputs and results as physics-engine-lab-data.csv"
+          className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-line-strong bg-raised text-xs font-semibold text-fg-soft hover:text-fg hover:bg-raised-hover transition"
+        >
+          <Download className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+          Export CSV
+        </button>
+      </div>
       <Block title="One cylinder, one cycle" formula="First Law over a cycle (ΔU = 0): W_net = Q_in − Q_out">
         <Row label="Heat input Q_in" value={s.qInJ.toFixed(0)} unit="J" tone="text-warm" />
         <Row label="Heat rejected Q_out" value={s.qOutJ.toFixed(0)} unit="J" />

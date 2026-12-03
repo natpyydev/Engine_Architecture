@@ -346,6 +346,11 @@ class SoundEngine {
     this.unlock();
   };
 
+  /** Public hook for a button click (e.g. the intro's "Launch Lab"): creates / resumes the AudioContext inside that gesture. */
+  unlockAudio(): void {
+    this.unlock();
+  }
+
   /** Create / resume the AudioContext. Must run inside a user gesture the first time. */
   private unlock(): void {
     if (!this.ensureContext()) return;

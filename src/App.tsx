@@ -20,6 +20,7 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { useTheme } from './theme';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
 import { AudioControls } from './components/AudioControls';
+import { IntroOverlay, readIntroHidden } from './components/IntroOverlay';
 import { soundEngine } from './audio/soundEngine';
 import {
   Gear,
@@ -35,7 +36,7 @@ import {
   lockedRpm,
   stepDrivetrain,
 } from './engine/drivetrain';
-import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2 } from 'lucide-react';
+import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2, HelpCircle } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
 
@@ -79,6 +80,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     soundEngine.setAmbience(theme); // Red Room -> dark synth BGM, Night/Dark -> Deep Space ambient pad
   }, [theme]);
+  const [introOpen, setIntroOpen] = useState<boolean>(() => !readIntroHidden()); // launch card on first open, unless the presenter turned it off
+  const closeIntro = useCallback(() => setIntroOpen(false), []);
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
@@ -175,7 +178,7 @@ export const App: React.FC = () => {
   // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (introOpen || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
       const k = e.key.toLowerCase();
@@ -185,7 +188,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [shiftUp, shiftDown]);
+  }, [shiftUp, shiftDown, introOpen]);
 
   // Click / slider sounds, audio unlock on first gesture, background suspend
   useEffect(() => soundEngine.install(), []);
@@ -297,7 +300,7 @@ export const App: React.FC = () => {
 
   const resultsContent = (
     <>
-      <ResultsPanel params={params} rpm={engineRpm} />
+      <ResultsPanel params={params} rpm={engineRpm} gear={gear} />
       <PVDiagram params={params} cylinder={cylinder1} />
     </>
   );
@@ -395,6 +398,15 @@ export const App: React.FC = () => {
           >
             {zen ? <Eye className="w-[18px] h-[18px]" aria-hidden="true" /> : <EyeOff className="w-[18px] h-[18px]" aria-hidden="true" />}
             <span className="hidden lg:inline text-xs font-semibold">{zen ? 'Show UI' : 'Hide UI'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIntroOpen(true)}
+            aria-label="About / Intro"
+            title="About / Intro: reopen the credits card"
+            className="inline-flex items-center justify-center h-10 w-10 rounded-lg border border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover transition"
+          >
+            <HelpCircle className="w-[18px] h-[18px] text-accent" aria-hidden="true" />
           </button>
           <ThemeToggle />
         </div>
@@ -518,6 +530,7 @@ export const App: React.FC = () => {
       </div>
 
       <PhysicsAssistant open={assistantOpen} onClose={closeAssistant} params={params} rpm={engineRpm} />
+      <IntroOverlay open={introOpen} onClose={closeIntro} badges={HEADER_BADGES} />
     </div>
   );
 };
