@@ -11,6 +11,7 @@ import { EngineParams, DEFAULT_ENGINE_PARAMS, getDerivedGeometry } from './engin
 import { getCycleSummary, getOperatingPoint, GAMMA, WALL_MODEL } from './thermodynamics';
 import { getCylinderMaterial } from './cylinderMaterials';
 import { tryConversion, tryMath } from './safeMath';
+import { APP_FEATURES, APP_GESTURES, APP_IDENTITY, APP_PRESETS, APP_THEMES } from './appKnowledge';
 
 /* ------------------------------------------------------------------ telemetry */
 
@@ -227,6 +228,37 @@ export const KNOWLEDGE_TOPICS: KnowledgeTopic[] = [
     text:
       'One four-stroke cycle takes 2 revolutions = 720°. At N rpm the crank turns 6N degrees per second, so a cycle lasts 120/N seconds and each 180° stroke lasts 30/N seconds. ' +
       'Each cylinder fires once every cycle, so the engine as a whole fires N/15 times per second (8 cylinders).',
+  },
+  /* ---------------- this app ---------------- */
+  {
+    id: 'app-about',
+    title: 'About Physics Engine Lab (this app)',
+    keywords: ['physics engine lab', 'group 6', 'group six', 'mnhs', 'muntinlupa', 'stem', 'performance task', 'physics 2', 'who made', 'who built', 'who created', 'this app', 'this project', 'this simulation', 'about the app', 'about this'],
+    text: APP_IDENTITY,
+  },
+  {
+    id: 'app-gestures',
+    title: 'Hand gesture controls',
+    keywords: ['gesture', 'gestures', 'hand tracking', 'hand control', 'hand controls', 'webcam', 'camera control', 'pinch', 'fist', 'thumbs up', 'peace sign', 'victory', 'spread', 'controls', 'ar mode', 'skeleton'],
+    text: APP_GESTURES,
+  },
+  {
+    id: 'app-features',
+    title: 'App features and keyboard shortcuts',
+    keywords: ['feature', 'features', 'shortcut', 'shortcuts', 'keyboard', 'gearbox', 'gear', 'gears', 'shift', 'view mode', 'cutaway', 'exploded', 'explode', 'slow motion', 'time scale', 'presentation mode', 'auto-orbit', 'auto orbit', 'bgm', 'music', 'sound', 'audio', 'text to speech', 'tts', 'what can this app do', 'how to use', 'how do i use'],
+    text: APP_FEATURES,
+  },
+  {
+    id: 'app-themes',
+    title: 'Themes (Light, Deep Space, Red Room, Moss Green)',
+    keywords: ['theme', 'themes', 'moss green', 'moss', 'red room', 'deep space', 'light mode', 'dark mode', 'colour', 'color scheme'],
+    text: APP_THEMES,
+  },
+  {
+    id: 'app-presets',
+    title: 'Quick Presets (physics experiments)',
+    keywords: ['preset', 'presets', 'quick presets', 'cold idle', 'peak efficiency', 'thermal overheat', 'high conduction', 'experiment', 'experiments'],
+    text: APP_PRESETS,
   },
   /* ---------------- broader science & engineering ---------------- */
   {
@@ -518,7 +550,7 @@ let jokeIndex = 0;
 
 const CAPABILITIES =
   'Without the AI model I can: explain thermodynamics, the Otto cycle and your live engine readings; do math ("15% of 80", "sqrt(144) + 3^2"); convert units ("100 C to K", "150 kW to hp"); ' +
-  'and explain basic physics, chemistry, electricity, materials, math and study topics. With the AI model downloaded (button above, one time), I can chat about almost anything, including coding and general knowledge.';
+  'explain this app (who built it, hand gestures, gearbox keys, themes, Quick Presets); and explain basic physics, chemistry, electricity, materials, math and study topics. With the AI model downloaded (button above, one time), I can chat about almost anything, including coding and general knowledge.';
 
 function conversationAnswer(question: string, t: SimTelemetry): string | null {
   const q = norm(question).replace(/\s+/g, ' ').trim();
@@ -528,6 +560,8 @@ function conversationAnswer(question: string, t: SimTelemetry): string | null {
     return `Hello! I'm your Physics Engine Lab tutor. Your engine is running at ${t.rpm.toFixed(0)} rpm with ${(t.etaIndicated * 100).toFixed(1)} % efficiency. Ask me about it, try a quick question below, or ask me anything else.`;
   if (starts(/^(how are you|how are you doing|how s it going|how do you do|whats up|what s up)\b/))
     return "I'm doing great, thanks for asking! Ready to talk physics, math or anything else. What would you like to know?";
+  if (/\b(who|which (group|team|school)) (made|built|created|developed|designed)\b|\bwho (are the )?(makers|creators|developers)\b|\bgroup 6\b|\bwhat is this (app|project|simulation)\b|\babout (this|the) (app|project)\b|\bperformance task\b/.test(q))
+    return APP_IDENTITY;
   if (starts(/(who|what) are you|your name|who made you|who built you|are you (an? )?(ai|bot|robot|human)/))
     return "I'm the Physics Engine Lab tutor, a small AI assistant that lives inside this app. I can read your live V8 simulation numbers and explain them. I work fully offline: a built-in knowledge base answers instantly, and an optional downloaded language model lets me chat about almost anything.";
   if (starts(/^(help|help me|what can you do|what do you do|commands|how do i use you|how does this work)\b/) || /what can (you|i) (do|ask)/.test(q)) return CAPABILITIES;
@@ -563,6 +597,13 @@ export function answerOffline(question: string, t: SimTelemetry): string {
   if (has('power', 'torque', 'net work') && has('my', 'current', 'now', 'how much', 'what is')) return powerAnswer(t);
   if (has('wall', 'material', 'conduct', 'expansion', 'overheat', 'bore growth') && has('my', 'current', 'now', 'why', 'is')) return wallAnswer(t);
 
+  // Questions about this app itself: exact, complete answers that never depend on retrieval ranking
+  if (/\b(gestures?|hand (tracking|control|controls)|webcam|pinch|fist|thumbs? up|peace sign)\b/.test(q) || /^(the )?(app )?controls?$|\b(what are|show|list|explain) (me )?(the )?(app )?controls\b|\bhow do (i|the) (use|control|controls)\b/.test(q.trim()))
+    return APP_GESTURES;
+  if (has('preset', 'cold idle', 'peak efficiency', 'thermal overheat', 'high conduction')) return APP_PRESETS;
+  if (has('moss green', 'red room', 'deep space', ' theme')) return APP_THEMES;
+  if (/\b(shortcuts?|keyboard|gearbox|presentation mode|auto-?orbit|slow motion|view modes?|features?|bgm|text to speech)\b/.test(q)) return APP_FEATURES;
+
   const hits = retrieveKnowledge(question, 2);
   if (hits.length === 0) {
     return (
@@ -584,5 +625,7 @@ export const QUICK_ASKS: { label: string; question: string }[] = [
   { label: 'Net work & power', question: 'What is my current net work and power, and how are they calculated?' },
   { label: 'Cylinder wall & material', question: 'How does my cylinder material affect heat conduction and thermal expansion?' },
   { label: 'V8 firing order', question: 'Explain the V8 kinematics and firing order.' },
+  { label: 'How do hand gestures work?', question: 'How do hand gestures work?' },
+  { label: 'About this app', question: 'What is this app and who made it?' },
   { label: 'What can you do?', question: 'What can you do?' },
 ];

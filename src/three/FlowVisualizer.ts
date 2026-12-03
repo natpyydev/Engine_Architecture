@@ -65,6 +65,25 @@ const SPACE_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
   [3650, new THREE.Color(0xbae6fd)],
 ];
 
+// Moss Green palette: vibrant emerald flames with warm golden cores
+const MOSS_FLAME_OUTER_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x053b1c)],
+  [1800, new THREE.Color(0x15803d)],
+  [2700, new THREE.Color(0x4ade80)], // baseline emerald glow
+  [3200, new THREE.Color(0xa3e635)],
+  [3650, new THREE.Color(0xfde68a)],
+];
+const MOSS_FLAME_CORE_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x86efac)],
+  [2700, new THREE.Color(0xfef3c7)],
+  [3650, new THREE.Color(0xfffbeb)],
+];
+const MOSS_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x14532d)],
+  [2700, new THREE.Color(0x4ade80)],
+  [3650, new THREE.Color(0xfbbf24)],
+];
+
 function gradientColor(stops: [number, THREE.Color][], tempK: number, out: THREE.Color): THREE.Color {
   if (tempK <= stops[0][0]) return out.copy(stops[0][1]);
   for (let i = 1; i < stops.length; i++) {
@@ -88,6 +107,7 @@ export class FlowVisualizer {
 
   private redRoom = false;
   private space = false;
+  private moss = false;
   private heatInputPct: number = 100;
   private flameBrightness: number = 1;
   private flameWidth: number = 1;
@@ -129,6 +149,13 @@ export class FlowVisualizer {
     this.applyHeatVisuals();
   }
 
+  /** Moss Green theme: emerald flames with golden cores, emerald-gold sparks and exhaust puffs. */
+  public setMoss(on: boolean) {
+    if (on === this.moss) return;
+    this.moss = on;
+    this.applyHeatVisuals();
+  }
+
   private applyHeatVisuals() {
     const h = this.heatInputPct / 100;
     const peakK = getPeakCombustionTempK(this.heatInputPct);
@@ -136,15 +163,16 @@ export class FlowVisualizer {
     this.flameWidth = 0.8 + 0.2 * h;
 
     const red = this.redRoom;
-    const space = !red && this.space;
-    const outerStops = red ? RED_FLAME_OUTER_STOPS : space ? SPACE_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS;
-    const coreStops = red ? RED_FLAME_CORE_STOPS : space ? SPACE_FLAME_CORE_STOPS : FLAME_CORE_STOPS;
-    const lightStops = red ? RED_FLAME_LIGHT_STOPS : space ? SPACE_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS;
+    const moss = !red && this.moss;
+    const space = !red && !moss && this.space;
+    const outerStops = red ? RED_FLAME_OUTER_STOPS : moss ? MOSS_FLAME_OUTER_STOPS : space ? SPACE_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS;
+    const coreStops = red ? RED_FLAME_CORE_STOPS : moss ? MOSS_FLAME_CORE_STOPS : space ? SPACE_FLAME_CORE_STOPS : FLAME_CORE_STOPS;
+    const lightStops = red ? RED_FLAME_LIGHT_STOPS : moss ? MOSS_FLAME_LIGHT_STOPS : space ? SPACE_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS;
     this.flameOuterMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(outerStops, peakK, this.tmpColor)));
     this.flameCoreMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(coreStops, peakK, this.tmpColor)));
     this.chamberLights.forEach((l) => l.color.copy(gradientColor(lightStops, peakK, this.tmpColor)));
-    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : space ? 0x9be7ff : 0xa5b4fc));
-    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : space ? 0x6d8dff : 0xb91c1c));
+    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : moss ? 0xfde68a : space ? 0x9be7ff : 0xa5b4fc));
+    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : moss ? 0x34d399 : space ? 0x6d8dff : 0xb91c1c));
   }
 
   /** Position of the cylinder head, spark plug and bank angle for one cylinder. */

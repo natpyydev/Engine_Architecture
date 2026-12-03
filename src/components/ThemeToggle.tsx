@@ -1,14 +1,15 @@
 import React from 'react';
-import { Flame, Moon, Sun } from 'lucide-react';
+import { Flame, Leaf, Moon, Sun } from 'lucide-react';
 import { Theme, useTheme } from '../theme';
 
 const OPTIONS: { id: Theme; label: string; icon: React.ReactNode }[] = [
   { id: 'dark', label: 'Dark', icon: <Moon className="w-[18px] h-[18px]" aria-hidden="true" /> },
   { id: 'light', label: 'Light', icon: <Sun className="w-[18px] h-[18px]" aria-hidden="true" /> },
   { id: 'red', label: 'Red Room', icon: <Flame className="w-[18px] h-[18px]" aria-hidden="true" /> },
+  { id: 'moss', label: 'Moss Green', icon: <Leaf className="w-[18px] h-[18px]" aria-hidden="true" /> },
 ];
 
-/** Header switcher: Dark (default), Light and the atmospheric Red Room theme. */
+/** Header switcher: Dark (default), Light, the atmospheric Red Room and the forest Moss Green theme. */
 export const ThemeToggle: React.FC = () => {
   const { theme, setTheme } = useTheme();
   return (

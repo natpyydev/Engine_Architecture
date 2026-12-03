@@ -18,6 +18,7 @@ const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; 
   dark: { bg: 0x05081a, grid: 0x2a4a7a, gridFaint: 0x0d1a3a, floorOpacity: 0.35, exposure: 1.15 }, // Deep Space
   light: { bg: 0xe9eef5, grid: 0x94a3b8, gridFaint: 0xcbd5e1, floorOpacity: 0.18, exposure: 1.05 },
   red: { bg: 0x090204, grid: 0x7a1428, gridFaint: 0x2a0710, floorOpacity: 0.55, exposure: 1.15 },
+  moss: { bg: 0x07170e, grid: 0x1f6b3f, gridFaint: 0x0c2a1a, floorOpacity: 0.5, exposure: 1.15 }, // Moss Green
 };
 
 /** Studio lighting per theme: [colour, intensity]. The Red Room swaps the cool studio for crimson / magenta drama. */
@@ -28,7 +29,8 @@ interface LightLook {
   rim: [number, number];
   rimA: [number, number]; // extra cool rim lights (Deep Space): cyan / indigo edge light on the metal parts
   rimB: [number, number];
-  under: number; // warm red underglow intensity
+  under: number; // warm underglow intensity (crimson in the Red Room, emerald in Moss Green)
+  underColor: number;
   env: number; // image-based lighting strength
 }
 const STUDIO: LightLook = {
@@ -39,6 +41,7 @@ const STUDIO: LightLook = {
   rimA: [0x38bdf8, 0],
   rimB: [0x818cf8, 0],
   under: 0,
+  underColor: 0xff1030,
   env: 1,
 };
 /** Deep Space / Orbital Lab: cold starlight key, indigo fill, cyan + indigo rim lights. */
@@ -50,6 +53,7 @@ const SPACE_LOOK: LightLook = {
   rimA: [0x38bdf8, 2.6],
   rimB: [0x818cf8, 2.0],
   under: 0,
+  underColor: 0xff1030,
   env: 0.85,
 };
 const LIGHT_LOOK: Record<Theme, LightLook> = {
@@ -63,7 +67,20 @@ const LIGHT_LOOK: Record<Theme, LightLook> = {
     rimA: [0x38bdf8, 0],
     rimB: [0x818cf8, 0],
     under: 160,
+    underColor: 0xff1030,
     env: 0.35,
+  },
+  // Moss Green: deep emerald ambient, warm golden key, emerald fill, golden + emerald rim lights
+  moss: {
+    ambient: [0x0f3a22, 0.95],
+    key: [0xffe9a8, 1.6],
+    fill: [0x22c55e, 1.4],
+    rim: [0xfbbf24, 2.8],
+    rimA: [0x4ade80, 2.4],
+    rimB: [0xfbbf24, 1.8],
+    under: 120,
+    underColor: 0x22c55e,
+    env: 0.45,
   },
 };
 
@@ -84,6 +101,24 @@ const AUTO_ORBIT_SPEED = 1.4;
 /* ------------------------------------------------------------------ */
 
 /** Radial nebula (#02040a -> #0b1128 -> #161032) with faint cyan / violet clouds and a touch of dither (no banding). */
+/** Moss Green studio backdrop: deep mossy-emerald radial gradient (#0d2618 centre -> #040b07 edge), no image file. */
+function createMossBackdropTexture(): THREE.CanvasTexture | null {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(256, 210, 0, 256, 210, 400);
+  g.addColorStop(0, '#0d2618');
+  g.addColorStop(0.55, '#081a10');
+  g.addColorStop(1, '#040b07');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 512);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createNebulaTexture(): THREE.CanvasTexture | null {
   const c = document.createElement('canvas');
   c.width = 768;
@@ -290,6 +325,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
   } | null>(null);
   const starsRef = useRef<THREE.Group | null>(null);
   const nebulaRef = useRef<THREE.CanvasTexture | null>(null);
+  const mossBackdropRef = useRef<THREE.CanvasTexture | null>(null);
   // Auto-Orbit showcase: the camera slowly circles the engine until the user takes over
   const [autoOrbit, setAutoOrbitState] = useState<boolean>(false);
   const autoOrbitRef = useRef<boolean>(false);
@@ -482,6 +518,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
 
     // Deep Space: nebula backdrop + three twinkling, drifting, parallaxing star layers (shown only in the dark theme)
     nebulaRef.current = createNebulaTexture();
+    mossBackdropRef.current = createMossBackdropTexture();
     const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const starPx = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio);
     const starLight = profile.isMobile ? 0.5 : 1;
@@ -512,6 +549,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     for (let i = 0; i < emberCount; i++) spawnEmber(i, true);
     const emberGeo = new THREE.BufferGeometry();
     emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+    emberGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(emberCount * 3).fill(1), 3));
     const spriteCanvas = document.createElement('canvas');
     spriteCanvas.width = spriteCanvas.height = 32;
     const sctx = spriteCanvas.getContext('2d');
@@ -527,6 +565,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     const emberMat = new THREE.PointsMaterial({
       map: emberTex,
       color: 0xff4a5a,
+      vertexColors: true,
       size: 0.38,
       transparent: true,
       opacity: 0.85,
@@ -792,6 +831,8 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       });
       nebulaRef.current?.dispose();
       nebulaRef.current = null;
+      mossBackdropRef.current?.dispose();
+      mossBackdropRef.current = null;
       emberGeo.dispose();
       emberMat.dispose();
       emberTex.dispose();
@@ -815,7 +856,12 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       scene.fog = null;
       renderer.setClearColor(0x000000, 0);
     } else {
-      scene.background = space && nebulaRef.current ? nebulaRef.current : new THREE.Color(t.bg);
+      scene.background =
+        space && nebulaRef.current
+          ? nebulaRef.current
+          : theme === 'moss' && mossBackdropRef.current
+            ? mossBackdropRef.current
+            : new THREE.Color(t.bg);
       if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
       else scene.fog = new THREE.FogExp2(t.bg, 0.006);
     }
@@ -838,11 +884,29 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       lights.rimB.color.setHex(look.rimB[0]);
       lights.rimB.intensity = look.rimB[1];
       lights.under.intensity = look.under;
+      lights.under.color.setHex(look.underColor);
     }
     scene.environmentIntensity = look.env;
-    if (embersRef.current) embersRef.current.visible = theme === 'red';
-    if (materialsRef.current) applyRedRoomMaterials(materialsRef.current, theme === 'red');
+    const motes = embersRef.current;
+    if (motes) {
+      motes.visible = theme === 'red' || theme === 'moss';
+      // Red Room: crimson embers. Moss Green: floating emerald + golden dust motes (per-mote vertex tint).
+      const mat = motes.material as THREE.PointsMaterial;
+      mat.color.setHex(theme === 'moss' ? 0xffffff : 0xff4a5a);
+      const col = motes.geometry.getAttribute('color') as THREE.BufferAttribute;
+      for (let i = 0; i < col.count; i++) {
+        if (theme === 'moss') {
+          const gold = i % 3 === 0;
+          col.setXYZ(i, gold ? 0.98 : 0.29, gold ? 0.75 : 0.87, gold ? 0.14 : 0.5);
+        } else {
+          col.setXYZ(i, 1, 1, 1);
+        }
+      }
+      col.needsUpdate = true;
+    }
+    if (materialsRef.current) applyRedRoomMaterials(materialsRef.current, theme === 'red', theme === 'moss');
     visualizerRef.current?.setRedRoom(theme === 'red');
+    visualizerRef.current?.setMoss(theme === 'moss'); // emerald-gold combustion
     visualizerRef.current?.setSpace(theme === 'dark'); // ion-blue plasma combustion
     if (starsRef.current) starsRef.current.visible = space;
     renderer.toneMappingExposure = t.exposure;

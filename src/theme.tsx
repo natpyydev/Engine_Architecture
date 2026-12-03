@@ -1,16 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-export type Theme = 'dark' | 'light' | 'red';
-export const THEMES: Theme[] = ['dark', 'light', 'red'];
+export type Theme = 'dark' | 'light' | 'red' | 'moss';
+export const THEMES: Theme[] = ['dark', 'light', 'red', 'moss'];
 
 const STORAGE_KEY = 'physics-engine-lab-theme';
-const THEME_COLOR: Record<Theme, string> = { dark: '#02040a', light: '#ffffff', red: '#080305' };
+const THEME_COLOR: Record<Theme, string> = { dark: '#02040a', light: '#ffffff', red: '#080305', moss: '#06100a' };
 
 /** Dark is the default; a saved choice (if any) wins. */
 function readInitialTheme(): Theme {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark' || saved === 'red') return saved;
+    if (saved === 'light' || saved === 'dark' || saved === 'red' || saved === 'moss') return saved;
   } catch {
     /* storage blocked: fall through to the default */
   }
@@ -20,7 +20,7 @@ function readInitialTheme(): Theme {
 interface ThemeContextValue {
   theme: Theme;
   setTheme: (theme: Theme) => void;
-  /** Cycles dark -> light -> red room */
+  /** Cycles dark -> light -> red room -> moss green */
   toggleTheme: () => void;
 }
 

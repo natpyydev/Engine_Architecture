@@ -9,6 +9,7 @@
  * Cache API by transformers.js ("transformers-cache"), so later sessions load them fully offline.
  * The ONNX Runtime wasm files are served from the app itself (public/ort, see scripts/copy-ort-wasm.mjs).
  */
+import { APP_PROMPT_FACTS } from '../engine/appKnowledge';
 import { pipeline, TextStreamer, InterruptableStoppingCriteria, env } from '@huggingface/transformers';
 
 /* ---------------------------------------------------------------- message protocol */
@@ -65,7 +66,8 @@ const SYSTEM_PROMPT =
   'You can answer any kind of question: greetings and small talk, math, coding, general knowledge, study help, science and engineering. ' +
   'Be accurate, clear and concise (usually under 120 words), use simple language and a short example when it helps. ' +
   'For math, work step by step. If you are not sure or do not know, say so instead of guessing. ' +
-  'Write plain text only: no markdown, no LaTeX; write formulas like η = 1 − r^(1−γ). For code, give a short plain code snippet.';
+  'Write plain text only: no markdown, no LaTeX; write formulas like η = 1 − r^(1−γ). For code, give a short plain code snippet.\n\n' +
+  APP_PROMPT_FACTS;
 
 function buildSystemMessage(context: AiContext): AiChatMessage {
   let content = SYSTEM_PROMPT;

@@ -74,6 +74,60 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* Moss Green: deep forest-moss obsidian, moss borders, emerald        */
+/* accents and warm amber-gold telemetry highlights.                   */
+/* ------------------------------------------------------------------ */
+:root[data-theme='moss'] {
+  color-scheme: dark;
+  --c-app: 6 16 10; /* #06100a forest-moss obsidian */
+  --c-panel: 8 20 13;
+  --c-raised: 14 33 22;
+  --c-raised-hover: 24 54 36;
+  --c-line: 30 70 47; /* #1e462f rich moss */
+  --c-line-strong: 52 112 76;
+  --c-fg: 236 252 241;
+  --c-fg-soft: 196 232 208;
+  --c-fg-muted: 134 184 152;
+  --c-fg-faint: 120 170 138;
+  --c-brand: 21 128 61;
+  --c-accent: 74 222 128; /* #4ade80 sage / moss emerald */
+  --c-warm: 251 191 36; /* #fbbf24 amber-gold telemetry */
+  --c-good: 34 197 94; /* #22c55e */
+  --c-bad: 248 113 113;
+  --c-rose: 34 197 94; /* #22c55e emerald sliders */
+}
+
+:root[data-theme='moss'] body,
+:root[data-theme='moss'] #root,
+:root[data-theme='moss'] .bg-app {
+  background-color: #06100a;
+  background-image:
+    radial-gradient(ellipse 60% 45% at 78% 18%, rgb(74 222 128 / 0.06), transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 38%, #0d2618 0%, #081a10 46%, #040b07 100%);
+  background-attachment: fixed;
+}
+
+/* Moss glow: soft emerald halo on floating HUD pieces and the header / sidebar edge */
+:root[data-theme='moss'] [class*='bg-panel/'] {
+  border-color: rgb(74 222 128 / 0.32);
+  box-shadow: 0 0 0 1px rgb(34 197 94 / 0.08), 0 8px 28px rgb(0 0 0 / 0.5), 0 0 18px rgb(74 222 128 / 0.12),
+    inset 0 1px 0 rgb(187 247 208 / 0.08);
+}
+:root[data-theme='moss'] header[class*='bg-panel'],
+:root[data-theme='moss'] aside[class*='bg-panel'] {
+  border-color: rgb(30 70 47);
+}
+:root[data-theme='moss'] header[class*='bg-panel'] {
+  box-shadow: 0 1px 0 rgb(74 222 128 / 0.1), 0 6px 24px rgb(0 0 0 / 0.4);
+}
+
+/* Moss Green: emerald vignette glow around the 3D viewport (like the Red Room's crimson one) */
+.moss-vignette {
+  background: radial-gradient(ellipse at center, transparent 52%, rgb(74 222 128 / 0.14) 100%);
+  box-shadow: inset 0 0 90px rgb(34 197 94 / 0.2), inset 0 0 18px rgb(74 222 128 / 0.22);
+}
+
+/* ------------------------------------------------------------------ */
 /* Deep Space / Orbital Lab (Night / Dark theme): cosmic glass panels, */
 /* starlight-cyan borders, nebula backdrop behind the translucent UI.  */
 /* ------------------------------------------------------------------ */

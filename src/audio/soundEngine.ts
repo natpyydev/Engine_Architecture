@@ -7,6 +7,7 @@
  *                               combustion / intake intensity follows Heat Input (Q_in)
  *   2. Ambient lab BGM          slow synth pad + sparse bell notes, own toggle
  *      Red Room BGM             (Red Room theme) slow sub-bass + velvety dark R&B / synthwave chords, reverb + tape delay
+ *      Moss Green BGM           (Moss Green theme) warm electric-piano chords, soft pad and water-drop chimes: calm nature-lab mood
  *      Deep Space BGM           (Night / Dark theme) ethereal space-ambient pad: slow cosmic swells, shimmering high harmonics
  *   3. UI SFX                   mechanical click on buttons / tabs / selects / toggles, throttled ratchet tick on sliders
  *
@@ -176,6 +177,38 @@ interface RedBgmGraph {
   nodes: AudioNode[];
 }
 
+
+/* Moss Green: calm nature-lab loop in F major, ~58 BPM, 8 beats per chord (Fmaj9, Dm9, Bbmaj7, C6/9) */
+interface MossChord {
+  bass: number; // MIDI, low register
+  voicing: number[]; // MIDI, electric-piano chord tones
+}
+const MOSS_CHORDS: MossChord[] = [
+  { bass: 41, voicing: [57, 60, 64, 67] }, // Fmaj9
+  { bass: 38, voicing: [57, 60, 64, 65] }, // Dm9
+  { bass: 34, voicing: [57, 62, 65, 70] }, // Bbmaj7
+  { bass: 36, voicing: [55, 62, 64, 69] }, // C6/9
+];
+const MOSS_MELODY = [72, 74, 77, 79, 81, 84]; // F major pentatonic, upper register
+const MOSS_BPM = 58;
+const MOSS_BEAT = 60 / MOSS_BPM;
+const MOSS_CHORD_BEATS = 8;
+
+interface MossBgmGraph {
+  bus: GainNode;
+  keys: GainNode; // tremolo-modulated electric-piano bus
+  padFilter: BiquadFilterNode;
+  delay: DelayNode;
+  reverb: ConvolverNode;
+  lfos: OscillatorNode[];
+  timer: number;
+  nextChordAt: number;
+  chordIndex: number;
+  nextMelodyAt: number;
+  nextDropAt: number;
+  nodes: AudioNode[];
+}
+
 class SoundEngine {
   private settings: AudioSettings = typeof window === 'undefined' ? { ...DEFAULT_SETTINGS } : loadSettings();
   private listeners = new Set<() => void>();
@@ -197,6 +230,8 @@ class SoundEngine {
   private redBgm: RedBgmGraph | null = null;
   private redRoom = false;
   private spaceMode = false;
+  private mossMode = false;
+  private mossBgm: MossBgmGraph | null = null;
   private spaceBgm: SpaceBgmGraph | null = null;
   private timeScale = 1; // slow-motion target (pops are muted below 1)
   private tsSmooth = 1; // smoothed copy that drives pitch so speed changes glide
@@ -240,21 +275,23 @@ class SoundEngine {
   }
 
   /** Picks the BGM that belongs to the UI theme in one step (no double restart when switching themes). */
-  setAmbience(theme: 'dark' | 'light' | 'red'): void {
+  setAmbience(theme: 'dark' | 'light' | 'red' | 'moss'): void {
     const red = theme === 'red';
     const space = theme === 'dark';
-    if (this.redRoom === red && this.spaceMode === space) return;
+    const moss = theme === 'moss';
+    if (this.redRoom === red && this.spaceMode === space && this.mossMode === moss) return;
     this.redRoom = red;
     this.spaceMode = space;
+    this.mossMode = moss;
     this.refreshBgmTheme();
   }
 
-  private wantedBgm(): 'red' | 'space' | 'lab' {
-    return this.redRoom ? 'red' : this.spaceMode ? 'space' : 'lab';
+  private wantedBgm(): 'red' | 'moss' | 'space' | 'lab' {
+    return this.redRoom ? 'red' : this.mossMode ? 'moss' : this.spaceMode ? 'space' : 'lab';
   }
 
-  private runningBgm(): 'red' | 'space' | 'lab' | null {
-    return this.redBgm ? 'red' : this.spaceBgm ? 'space' : this.bgm ? 'lab' : null;
+  private runningBgm(): 'red' | 'moss' | 'space' | 'lab' | null {
+    return this.redBgm ? 'red' : this.mossBgm ? 'moss' : this.spaceBgm ? 'space' : this.bgm ? 'lab' : null;
   }
 
   /** Restarts the music only if the running track is not the one the current theme wants. */
@@ -698,6 +735,7 @@ class SoundEngine {
     const running = this.runningBgm();
     if (running && running !== want) this.stopBgm();
     if (want === 'red') this.startRedBgm();
+    else if (want === 'moss') this.startMossBgm();
     else if (want === 'space') this.startSpaceBgm();
     else this.startLabBgm();
   }
@@ -1345,8 +1383,278 @@ class SoundEngine {
     }, 1200);
   }
 
+  /* ---------------------------------------------------------------- Moss Green BGM */
+
+  private startMossBgm(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    if (this.mossBgm) {
+      this.mossBgm.bus.gain.cancelScheduledValues(ctx.currentTime);
+      this.mossBgm.bus.gain.setTargetAtTime(0.55, ctx.currentTime, 0.8);
+      return;
+    }
+    const t = ctx.currentTime;
+    const nodes: AudioNode[] = [];
+
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(0, t);
+    bus.gain.setTargetAtTime(0.55, t, 1.6); // slow fade-in
+    bus.connect(this.master);
+    nodes.push(bus);
+
+    // Airy, bright-ish room reverb (shorter decay than the Red Room)
+    const reverb = ctx.createConvolver();
+    reverb.buffer = this.makeImpulse(ctx, 2.8, 2.2);
+    const reverbWet = ctx.createGain();
+    reverbWet.gain.value = 0.5;
+    reverb.connect(reverbWet);
+    reverbWet.connect(bus);
+    nodes.push(reverb, reverbWet);
+
+    // Soft dotted-eighth echo that gets darker with every repeat
+    const delay = ctx.createDelay(2);
+    delay.delayTime.value = MOSS_BEAT * 0.75;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.34;
+    const fbLP = ctx.createBiquadFilter();
+    fbLP.type = 'lowpass';
+    fbLP.frequency.value = 2200;
+    const delayWet = ctx.createGain();
+    delayWet.gain.value = 0.3;
+    delay.connect(fbLP);
+    fbLP.connect(fb);
+    fb.connect(delay);
+    delay.connect(delayWet);
+    delayWet.connect(bus);
+    delayWet.connect(reverb);
+    nodes.push(delay, fb, fbLP, delayWet);
+
+    // Electric-piano bus with a gentle tremolo (the classic suitcase-piano wobble)
+    const keys = ctx.createGain();
+    keys.gain.value = 0.8;
+    keys.connect(bus);
+    keys.connect(reverb);
+    keys.connect(delay);
+    const trem = ctx.createOscillator();
+    trem.frequency.value = 4.2;
+    const tremDepth = ctx.createGain();
+    tremDepth.gain.value = 0.18;
+    trem.connect(tremDepth);
+    tremDepth.connect(keys.gain);
+    trem.start(t);
+    nodes.push(keys, tremDepth);
+
+    // Warm triangle pad under the keys, with a slowly breathing low-pass
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 1000;
+    padFilter.Q.value = 0.6;
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.11;
+    padFilter.connect(padGain);
+    padGain.connect(bus);
+    padGain.connect(reverb);
+    nodes.push(padFilter, padGain);
+
+    const breathe = ctx.createOscillator();
+    breathe.frequency.value = 0.06;
+    const breatheDepth = ctx.createGain();
+    breatheDepth.gain.value = 360;
+    breathe.connect(breatheDepth);
+    breatheDepth.connect(padFilter.frequency);
+    breathe.start(t);
+    nodes.push(breatheDepth);
+
+    const graph: MossBgmGraph = {
+      bus,
+      keys,
+      padFilter,
+      delay,
+      reverb,
+      lfos: [trem, breathe],
+      timer: 0,
+      nextChordAt: t + 0.1,
+      chordIndex: -1,
+      nextMelodyAt: t + MOSS_BEAT * 5,
+      nextDropAt: t + MOSS_BEAT * 7,
+      nodes,
+    };
+    graph.timer = window.setInterval(() => this.mossBgmTick(), 300);
+    this.mossBgm = graph;
+    this.mossBgmTick();
+  }
+
+  /** Look-ahead scheduler: a chord every 8 beats, sparse melody notes and occasional water-drop chimes. */
+  private mossBgmTick(): void {
+    const ctx = this.ctx;
+    const g = this.mossBgm;
+    if (!ctx || !g || ctx.state !== 'running') return;
+    const horizon = ctx.currentTime + 1.2;
+
+    while (g.nextChordAt < horizon) {
+      g.chordIndex = (g.chordIndex + 1) % MOSS_CHORDS.length;
+      const chord = MOSS_CHORDS[g.chordIndex];
+      const at = g.nextChordAt;
+      this.mossPad(at, chord);
+      this.mossBass(at, chord.bass, MOSS_BEAT * 3.6);
+      this.mossBass(at + MOSS_BEAT * 4.5, chord.bass + 7, MOSS_BEAT * 2.4);
+      // Slightly strummed electric-piano chord, re-struck half-way through the bar
+      chord.voicing.forEach((note, i) => {
+        this.mossKey(at + i * 0.05, note, 0.075, 3.6);
+        this.mossKey(at + MOSS_BEAT * 4 + i * 0.05, note, 0.05, 3.0);
+      });
+      g.nextChordAt += MOSS_CHORD_BEATS * MOSS_BEAT;
+    }
+    while (g.nextMelodyAt < horizon) {
+      this.mossKey(g.nextMelodyAt, MOSS_MELODY[Math.floor(Math.random() * MOSS_MELODY.length)], 0.06, 3.2);
+      g.nextMelodyAt += MOSS_BEAT * (3 + Math.floor(Math.random() * 4));
+    }
+    while (g.nextDropAt < horizon) {
+      this.mossDrop(g.nextDropAt, 1100 + Math.random() * 900);
+      g.nextDropAt += MOSS_BEAT * (5 + Math.random() * 6);
+    }
+  }
+
+  /** Warm triangle pad: two detuned voices per chord tone, slow swell, long release. */
+  private mossPad(at: number, chord: MossChord): void {
+    const ctx = this.ctx;
+    const g = this.mossBgm;
+    if (!ctx || !g) return;
+    const dur = MOSS_CHORD_BEATS * MOSS_BEAT;
+    chord.voicing.forEach((note, i) => {
+      for (const det of [-6, 7]) {
+        const o = ctx.createOscillator();
+        o.type = 'triangle';
+        o.frequency.value = midiToHz(note - 12);
+        o.detune.value = det + i;
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0, at);
+        env.gain.linearRampToValueAtTime(0.5, at + 2.2);
+        env.gain.setValueAtTime(0.5, at + dur - 0.5);
+        env.gain.linearRampToValueAtTime(0, at + dur + 2.4);
+        o.connect(env);
+        env.connect(g.padFilter);
+        o.start(at);
+        o.stop(at + dur + 2.5);
+        o.onended = () => env.disconnect();
+      }
+    });
+  }
+
+  /** Round sine bass with a soft attack (no clicks). */
+  private mossBass(at: number, midi: number, len: number): void {
+    const ctx = this.ctx;
+    const g = this.mossBgm;
+    if (!ctx || !g) return;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = midiToHz(midi);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.4, at + 0.06);
+    env.gain.exponentialRampToValueAtTime(0.14, at + len * 0.7);
+    env.gain.linearRampToValueAtTime(0, at + len + 0.3);
+    o.connect(env);
+    env.connect(g.bus);
+    o.start(at);
+    o.stop(at + len + 0.35);
+    o.onended = () => env.disconnect();
+  }
+
+  /** Electric-piano tone: sine body + 2x overtone + a short "tine" partial at 4x (bell-like attack). */
+  private mossKey(at: number, midi: number, level: number, decay: number): void {
+    const ctx = this.ctx;
+    const g = this.mossBgm;
+    if (!ctx || !g) return;
+    const hz = midiToHz(midi);
+    const body = ctx.createOscillator();
+    body.type = 'sine';
+    body.frequency.value = hz;
+    const mid = ctx.createOscillator();
+    mid.type = 'triangle';
+    mid.frequency.value = hz * 2;
+    const midGain = ctx.createGain();
+    midGain.gain.setValueAtTime(0.28, at);
+    midGain.gain.exponentialRampToValueAtTime(0.01, at + 1.1);
+    const tine = ctx.createOscillator();
+    tine.type = 'sine';
+    tine.frequency.value = hz * 4;
+    const tineGain = ctx.createGain();
+    tineGain.gain.setValueAtTime(0.14, at);
+    tineGain.gain.exponentialRampToValueAtTime(0.002, at + 0.28);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(level, at + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0008, at + decay);
+    body.connect(env);
+    mid.connect(midGain);
+    midGain.connect(env);
+    tine.connect(tineGain);
+    tineGain.connect(env);
+    env.connect(g.keys);
+    for (const o of [body, mid, tine]) {
+      o.start(at);
+      o.stop(at + decay + 0.1);
+    }
+    body.onended = () => {
+      env.disconnect();
+      midGain.disconnect();
+      tineGain.disconnect();
+    };
+  }
+
+  /** Nature-lab water drop: a short sine "plink" with a quick downward pitch bend, into echo and reverb. */
+  private mossDrop(at: number, hz: number): void {
+    const ctx = this.ctx;
+    const g = this.mossBgm;
+    if (!ctx || !g) return;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(hz * 1.5, at);
+    o.frequency.exponentialRampToValueAtTime(hz, at + 0.09);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.05, at + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.0006, at + 0.7);
+    o.connect(env);
+    env.connect(g.bus);
+    env.connect(g.delay);
+    env.connect(g.reverb);
+    o.start(at);
+    o.stop(at + 0.75);
+    o.onended = () => env.disconnect();
+  }
+
+  private stopMossBgm(): void {
+    const g = this.mossBgm;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    this.mossBgm = null;
+    window.clearInterval(g.timer);
+    const t = ctx.currentTime;
+    g.bus.gain.cancelScheduledValues(t);
+    g.bus.gain.setTargetAtTime(0, t, 0.2);
+    window.setTimeout(() => {
+      for (const l of g.lfos) {
+        try {
+          l.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+      for (const n of g.nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 1200);
+  }
+
   private stopBgm(): void {
     this.stopRedBgm();
+    this.stopMossBgm();
     this.stopSpaceBgm();
     const g = this.bgm;
     const ctx = this.ctx;

@@ -12,6 +12,7 @@ import {
 import { CYLINDER_MATERIAL_ORDER, CYLINDER_MATERIALS, getCylinderMaterial } from '../engine/cylinderMaterials';
 import { getCycleSummary } from '../engine/thermodynamics';
 import { ViewMode } from '../engine/types';
+import { EXPERIMENT_PRESETS, ExperimentPreset, presetEngineParams } from '../engine/experimentPresets';
 import { GearboxSection, GearboxSectionProps } from './GearboxSection';
 
 export const RPM_RANGE = { min: 500, max: 7000, step: 100 } as const;
@@ -30,6 +31,8 @@ interface ControlPanelProps {
   onChangeParams: (patch: Partial<EngineParams>) => void;
   rpm: number;
   onChangeRpm: (rpm: number) => void;
+  /** One-click physics experiment: sets rpm, heat input, displacement and cylinder material together */
+  onApplyPreset: (preset: ExperimentPreset) => void;
   playing: boolean;
   onTogglePlaying: () => void;
   animationFactor: number;
@@ -241,6 +244,37 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           : 'h-full w-60 lg:w-72 xl:w-80 shrink-0 overflow-y-auto bg-panel border-r border-line pb-[env(safe-area-inset-bottom)]'
       }
     >
+      {/* Quick Presets: one-click physics experiments */}
+      <section aria-label="Quick Presets" className="px-4 py-3 border-b border-line">
+        <div className="text-[11px] font-bold uppercase tracking-widest text-accent mb-2">Quick Presets</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {EXPERIMENT_PRESETS.map((preset) => {
+            const target = presetEngineParams(preset);
+            const active =
+              p.rpm === preset.rpm &&
+              p.params.heatInputPct === target.heatInputPct &&
+              p.params.material === target.material &&
+              Math.abs(dispL - preset.displacementL) < 0.02;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => p.onApplyPreset(preset)}
+                aria-pressed={active}
+                title={preset.hint}
+                className={`min-h-[40px] px-2 rounded-lg border text-xs font-semibold leading-tight transition ${
+                  active
+                    ? 'border-accent bg-accent/15 text-accent'
+                    : 'border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Engine */}
       <Section title="Engine" subtitle="Full-load (wide-open throttle) operation of the 8 cylinders.">
         <button

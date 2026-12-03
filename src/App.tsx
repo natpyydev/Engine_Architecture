@@ -15,6 +15,7 @@ import {
   getTotalDisplacementL,
 } from './engine/engineParams';
 import { ViewMode } from './engine/types';
+import { ExperimentPreset, presetEngineParams } from './engine/experimentPresets';
 import { ThemeToggle } from './components/ThemeToggle';
 import { useTheme } from './theme';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
@@ -37,6 +38,13 @@ import {
 import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2 } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
+
+/** Circular school / group badges shown beside the title (files live in /public; a missing file hides itself). */
+const HEADER_BADGES: { file: string; title: string }[] = [
+  { file: 'mnhs-logo.png', title: 'Muntinlupa National High School' },
+  { file: 'stem-logo.png', title: 'MNHS Main - STEM Strand' },
+  { file: 'group6-logo.png', title: 'Group 6 · Physics 2 Performance Task' },
+];
 
 /** Presentation slow-motion: scales the crank animation (and the engine pitch) so each stroke can be inspected. */
 const TIME_SCALES: { value: number; label: string }[] = [
@@ -158,6 +166,12 @@ export const App: React.FC = () => {
     requestGear('N');
   }, [requestGear]);
 
+  // One-click "Physics Experiment" presets: engine speed + the thermal / geometry / material parameters together
+  const applyPreset = useCallback((preset: ExperimentPreset) => {
+    setRpm(preset.rpm);
+    setParams(sanitizeEngineParams(presetEngineParams(preset)));
+  }, []);
+
   // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -267,6 +281,7 @@ export const App: React.FC = () => {
       onChangeParams={handleChangeParams}
       rpm={rpm}
       onChangeRpm={setRpm}
+      onApplyPreset={applyPreset}
       playing={playing}
       onTogglePlaying={togglePlaying}
       animationFactor={animationFactor}
@@ -317,8 +332,23 @@ export const App: React.FC = () => {
   return (
     <div className="flex flex-col h-dvh w-full bg-app text-fg font-sans">
       <header className="shrink-0 min-h-12 pl-[max(0.75rem,env(safe-area-inset-left))] md:pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-2 md:gap-3 border-b border-line bg-panel">
-        <div className="min-w-0 shrink flex items-baseline gap-3 py-2">
+        <div className="min-w-0 shrink flex items-center gap-2 sm:gap-3 py-1.5">
           <h1 className="text-sm sm:text-base font-extrabold tracking-widest uppercase text-fg truncate">Physics Engine Lab</h1>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {HEADER_BADGES.map((b) => (
+              <img
+                key={b.file}
+                src={`${import.meta.env.BASE_URL}${b.file}`}
+                alt={b.title}
+                title={b.title}
+                draggable={false}
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-1 ring-white/20 shadow-sm shrink-0"
+              />
+            ))}
+          </div>
           <span className="hidden sm:inline text-xs text-fg-muted whitespace-nowrap">
             Four-stroke V8 · {getTotalDisplacementL(params).toFixed(2)} L · Otto cycle
           </span>
@@ -390,6 +420,7 @@ export const App: React.FC = () => {
             theme={theme}
           />
           {theme === 'red' && <div aria-hidden="true" className="red-vignette absolute inset-0 z-[2] pointer-events-none" />}
+          {theme === 'moss' && <div aria-hidden="true" className="moss-vignette absolute inset-0 z-[2] pointer-events-none" />}
           <div className="absolute top-3 right-3 z-10 flex flex-col-reverse items-end gap-2 xl:flex-row xl:items-center">
             <div
               role="group"
