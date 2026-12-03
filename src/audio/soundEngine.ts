@@ -6,6 +6,7 @@
  *   1. V8 engine + gear sounds  firing frequency  f = RPM / 60 x 4   (8 cylinders, 4-stroke = 4 firings per rev)
  *                               combustion / intake intensity follows Heat Input (Q_in)
  *   2. Ambient lab BGM          slow synth pad + sparse bell notes, own toggle
+ *      Red Room BGM             (Red Room theme) slow sub-bass + velvety dark R&B / synthwave chords, reverb + tape delay
  *   3. UI SFX                   mechanical click on buttons / tabs / selects / toggles, throttled ratchet tick on sliders
  *
  * Three independent channels (engine, bgm, sfx), persisted in localStorage. The AudioContext is created and
@@ -116,6 +117,37 @@ const BGM_CHORDS: number[][] = [
 const BGM_BELL_SCALE = [69, 72, 74, 76, 79, 81]; // A minor pentatonic
 const BGM_CHORD_SECONDS = 14;
 
+/* Red Room: slow dark R&B / synthwave loop in C minor, ~64 BPM, 8 beats per chord (Cm9, Abmaj7, Fm9, G7b9) */
+interface RedChord {
+  bass: number; // MIDI, sub register
+  voicing: number[]; // MIDI, upper chord tones
+}
+const RED_CHORDS: RedChord[] = [
+  { bass: 24, voicing: [58, 62, 63, 67] },
+  { bass: 32, voicing: [56, 60, 63, 67] }, // Abmaj7
+  { bass: 29, voicing: [56, 60, 63, 67] },
+  { bass: 31, voicing: [59, 62, 65, 68] },
+];
+const RED_MELODY = [72, 75, 77, 79, 82, 84]; // C minor pentatonic-ish, upper register
+const RED_BPM = 64;
+const RED_BEAT = 60 / RED_BPM;
+const RED_CHORD_BEATS = 8;
+
+interface RedBgmGraph {
+  bus: GainNode;
+  padFilter: BiquadFilterNode;
+  delay: DelayNode;
+  reverb: ConvolverNode;
+  lfo: OscillatorNode;
+  timer: number;
+  nextChordAt: number;
+  chordIndex: number;
+  nextBassAt: number;
+  bassStep: number;
+  nextMelodyAt: number;
+  nodes: AudioNode[];
+}
+
 class SoundEngine {
   private settings: AudioSettings = typeof window === 'undefined' ? { ...DEFAULT_SETTINGS } : loadSettings();
   private listeners = new Set<() => void>();
@@ -134,6 +166,8 @@ class SoundEngine {
   private lastPopAt = 0;
 
   private bgm: BgmGraph | null = null;
+  private redBgm: RedBgmGraph | null = null;
+  private redRoom = false;
 
   private unlocked = false;
   private gestureListenersOn = false;
@@ -157,6 +191,16 @@ class SoundEngine {
     saveSettings(this.settings);
     this.applySettings();
     this.listeners.forEach((l) => l());
+  }
+
+  /** Red Room theme on / off: swaps the lab pad for the dark synth BGM (restarts it if music is playing). */
+  setRedRoom(on: boolean): void {
+    if (this.redRoom === on) return;
+    this.redRoom = on;
+    if (this.settings.bgm && this.ctx && this.unlocked) {
+      this.stopBgm();
+      this.startBgm();
+    }
   }
 
   toggleChannel(channel: AudioChannel): void {
@@ -582,6 +626,16 @@ class SoundEngine {
   /* ---------------------------------------------------------------- ambient BGM */
 
   private startBgm(): void {
+    if (this.redRoom) {
+      if (this.bgm) this.stopBgm();
+      this.startRedBgm();
+      return;
+    }
+    if (this.redBgm) this.stopBgm();
+    this.startLabBgm();
+  }
+
+  private startLabBgm(): void {
     const ctx = this.ctx;
     if (!ctx || !this.master || this.bgm) {
       if (this.bgm && ctx) {
@@ -714,7 +768,260 @@ class SoundEngine {
     };
   }
 
+  /* ---------------------------------------------------------------- Red Room BGM */
+
+  /** Procedural stereo room impulse (decaying noise, no audio file): warm, dark reverb tail. */
+  private makeImpulse(ctx: AudioContext, seconds: number, decay: number): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = buf.getChannelData(c);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        lp += (Math.random() * 2 - 1 - lp) * 0.35; // one-pole low-pass: velvety, no hiss
+        d[i] = lp * Math.pow(1 - i / len, decay);
+      }
+    }
+    return buf;
+  }
+
+  private startRedBgm(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    if (this.redBgm) {
+      this.redBgm.bus.gain.cancelScheduledValues(ctx.currentTime);
+      this.redBgm.bus.gain.setTargetAtTime(0.55, ctx.currentTime, 0.8);
+      return;
+    }
+    const t = ctx.currentTime;
+    const nodes: AudioNode[] = [];
+
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(0, t);
+    bus.gain.setTargetAtTime(0.55, t, 1.4);
+    bus.connect(this.master);
+    nodes.push(bus);
+
+    // Warm reverb send
+    const reverb = ctx.createConvolver();
+    reverb.buffer = this.makeImpulse(ctx, 3.2, 2.6);
+    const reverbWet = ctx.createGain();
+    reverbWet.gain.value = 0.55;
+    reverb.connect(reverbWet);
+    reverbWet.connect(bus);
+    nodes.push(reverb, reverbWet);
+
+    // Tape-style dotted-eighth delay, darkened on every repeat
+    const delay = ctx.createDelay(2);
+    delay.delayTime.value = RED_BEAT * 0.75;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.42;
+    const fbLP = ctx.createBiquadFilter();
+    fbLP.type = 'lowpass';
+    fbLP.frequency.value = 1700;
+    const delayWet = ctx.createGain();
+    delayWet.gain.value = 0.4;
+    delay.connect(fbLP);
+    fbLP.connect(fb);
+    fb.connect(delay);
+    delay.connect(delayWet);
+    delayWet.connect(bus);
+    delayWet.connect(reverb);
+    nodes.push(delay, fb, fbLP, delayWet);
+
+    // Chord pad bus: detuned saws through a slowly breathing low-pass
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 820;
+    padFilter.Q.value = 0.9;
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.1;
+    padFilter.connect(padGain);
+    padGain.connect(bus);
+    padGain.connect(reverb);
+    padGain.connect(delay);
+    nodes.push(padFilter, padGain);
+
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.07;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.value = 320;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(padFilter.frequency);
+    lfo.start(t);
+    nodes.push(lfoDepth);
+
+    const graph: RedBgmGraph = {
+      bus,
+      padFilter,
+      delay,
+      reverb,
+      lfo,
+      timer: 0,
+      nextChordAt: t + 0.1,
+      chordIndex: -1,
+      nextBassAt: t + 0.1,
+      bassStep: 0,
+      nextMelodyAt: t + RED_BEAT * 6,
+      nodes,
+    };
+    graph.timer = window.setInterval(() => this.redBgmTick(), 300);
+    this.redBgm = graph;
+    this.redBgmTick();
+  }
+
+  /** Look-ahead scheduler: chords every 8 beats, syncopated sub-bass, sparse melody notes. */
+  private redBgmTick(): void {
+    const ctx = this.ctx;
+    const g = this.redBgm;
+    if (!ctx || !g || ctx.state !== 'running') return;
+    const horizon = ctx.currentTime + 1.2;
+
+    while (g.nextChordAt < horizon) {
+      g.chordIndex = (g.chordIndex + 1) % RED_CHORDS.length;
+      this.redPad(g.nextChordAt, RED_CHORDS[g.chordIndex]);
+      g.nextChordAt += RED_CHORD_BEATS * RED_BEAT;
+    }
+    // Sub-bass pattern per chord (in beats): 0 (long), 3.5 (short), 5 (medium), 7 (pickup)
+    const pattern: [number, number][] = [[0, 2.8], [3.5, 1.2], [5, 1.8], [7, 0.8]];
+    while (g.nextBassAt < horizon) {
+      const chord = RED_CHORDS[Math.max(0, g.chordIndex)];
+      const barStart = g.nextBassAt - pattern[g.bassStep][0] * RED_BEAT;
+      const [beat, len] = pattern[g.bassStep];
+      const midi = g.bassStep === 3 ? chord.bass + 12 : chord.bass;
+      this.redBass(barStart + beat * RED_BEAT, midi, len * RED_BEAT);
+      g.bassStep = (g.bassStep + 1) % pattern.length;
+      const next = pattern[g.bassStep][0];
+      g.nextBassAt = g.bassStep === 0 ? barStart + RED_CHORD_BEATS * RED_BEAT : barStart + next * RED_BEAT;
+    }
+    while (g.nextMelodyAt < horizon) {
+      const note = RED_MELODY[Math.floor(Math.random() * RED_MELODY.length)];
+      this.redKey(g.nextMelodyAt, note);
+      g.nextMelodyAt += RED_BEAT * (3 + Math.floor(Math.random() * 4));
+    }
+  }
+
+  /** Velvety pad chord: two detuned saws per tone, slow attack, long release. */
+  private redPad(at: number, chord: RedChord): void {
+    const ctx = this.ctx;
+    const g = this.redBgm;
+    if (!ctx || !g) return;
+    const dur = RED_CHORD_BEATS * RED_BEAT;
+    chord.voicing.forEach((note, i) => {
+      for (const det of [-9, 8]) {
+        const o = ctx.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.value = midiToHz(note);
+        o.detune.value = det + i * 1.5;
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0, at);
+        env.gain.linearRampToValueAtTime(0.5, at + 1.6);
+        env.gain.setValueAtTime(0.5, at + dur - 0.4);
+        env.gain.linearRampToValueAtTime(0, at + dur + 2.2);
+        o.connect(env);
+        env.connect(g.padFilter);
+        o.start(at);
+        o.stop(at + dur + 2.3);
+        o.onended = () => env.disconnect();
+      }
+    });
+  }
+
+  /** Deep sine sub with a soft triangle overtone; slow attack so it thumps without clicking. */
+  private redBass(at: number, midi: number, len: number): void {
+    const ctx = this.ctx;
+    const g = this.redBgm;
+    if (!ctx || !g) return;
+    const hz = midiToHz(midi);
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.value = hz;
+    const tri = ctx.createOscillator();
+    tri.type = 'triangle';
+    tri.frequency.value = hz * 2;
+    const triGain = ctx.createGain();
+    triGain.gain.value = 0.18;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.62, at + 0.05);
+    env.gain.exponentialRampToValueAtTime(0.28, at + len * 0.7);
+    env.gain.linearRampToValueAtTime(0, at + len + 0.25);
+    sub.connect(env);
+    tri.connect(triGain);
+    triGain.connect(env);
+    env.connect(g.bus);
+    sub.start(at);
+    tri.start(at);
+    sub.stop(at + len + 0.3);
+    tri.stop(at + len + 0.3);
+    sub.onended = () => {
+      env.disconnect();
+      triGain.disconnect();
+    };
+  }
+
+  /** Soft electric-piano-ish note (sine + 2:1 FM-like overtone), drenched in delay and reverb. */
+  private redKey(at: number, midi: number): void {
+    const ctx = this.ctx;
+    const g = this.redBgm;
+    if (!ctx || !g) return;
+    const hz = midiToHz(midi);
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = hz;
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.value = hz * 2;
+    const o2Gain = ctx.createGain();
+    o2Gain.gain.setValueAtTime(0.35, at);
+    o2Gain.gain.exponentialRampToValueAtTime(0.01, at + 0.9);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.07, at + 0.02);
+    env.gain.exponentialRampToValueAtTime(0.0008, at + 3.4);
+    o.connect(env);
+    o2.connect(o2Gain);
+    o2Gain.connect(env);
+    env.connect(g.bus);
+    env.connect(g.delay);
+    env.connect(g.reverb);
+    o.start(at);
+    o2.start(at);
+    o.stop(at + 3.5);
+    o2.stop(at + 3.5);
+    o.onended = () => {
+      env.disconnect();
+      o2Gain.disconnect();
+    };
+  }
+
+  private stopRedBgm(): void {
+    const g = this.redBgm;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    this.redBgm = null;
+    window.clearInterval(g.timer);
+    const t = ctx.currentTime;
+    g.bus.gain.cancelScheduledValues(t);
+    g.bus.gain.setTargetAtTime(0, t, 0.2);
+    window.setTimeout(() => {
+      try {
+        g.lfo.stop();
+      } catch {
+        /* already stopped */
+      }
+      for (const n of g.nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 1200);
+  }
+
   private stopBgm(): void {
+    this.stopRedBgm();
     const g = this.bgm;
     const ctx = this.ctx;
     if (!g || !ctx) return;

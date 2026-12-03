@@ -22,8 +22,10 @@ export const ANIMATION_SPEEDS: { label: string; factor: number }[] = [
 ];
 
 interface ControlPanelProps {
-  /** Extra classes from the layout (used to show/hide the panel on small screens) */
-  className?: string;
+  /** Rendered inside the phone bottom sheet: no sidebar chrome, the sheet scrolls it */
+  embedded?: boolean;
+  /** The phone sheet shows the transmission on its own tab */
+  hideGearbox?: boolean;
   params: EngineParams;
   onChangeParams: (patch: Partial<EngineParams>) => void;
   rpm: number;
@@ -96,9 +98,9 @@ const NumberField: React.FC<{
             e.currentTarget.blur();
           }
         }}
-        className={`w-[4.75rem] text-right text-sm font-bold font-mono bg-raised border border-line-strong rounded-md px-1.5 py-0.5 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent ${valueClass}`}
+        className={`w-[4.75rem] max-md:w-24 max-md:min-h-[44px] max-md:text-base text-right text-sm font-bold font-mono bg-raised border border-line-strong rounded-md px-1.5 py-0.5 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent ${valueClass}`}
       />
-      <span aria-hidden="true" className="text-xs font-mono text-fg-muted w-6">
+      <span aria-hidden="true" className="text-xs max-md:text-sm font-mono text-fg-muted w-6">
         {unit}
       </span>
     </span>
@@ -144,7 +146,7 @@ const Slider: React.FC<{
   return (
     <div>
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="text-[13px] text-fg-soft">
+        <label htmlFor={id} className="text-[13px] max-md:text-sm text-fg-soft">
           {label}
         </label>
         <NumberField
@@ -207,7 +209,7 @@ const Segmented: React.FC<{
         type="button"
         onClick={o.onClick}
         aria-pressed={o.active}
-        className={`flex-1 min-h-[44px] lg:min-h-[36px] px-1 text-xs font-semibold transition ${
+        className={`flex-1 min-h-[44px] md:min-h-[36px] px-1 text-xs max-md:text-sm font-semibold transition ${
           o.active ? 'bg-brand text-white' : 'bg-raised text-fg-muted hover:text-fg hover:bg-raised-hover'
         }`}
       >
@@ -233,7 +235,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
   return (
     <aside
       aria-label="Controls"
-      className={`${p.className ?? ''} flex-1 min-h-0 overflow-y-auto bg-panel pb-[env(safe-area-inset-bottom)] lg:flex-none lg:h-full lg:w-72 xl:w-80 lg:shrink-0 lg:order-1 lg:border-r lg:border-line`}
+      className={
+        p.embedded
+          ? 'bg-panel'
+          : 'h-full w-60 lg:w-72 xl:w-80 shrink-0 overflow-y-auto bg-panel border-r border-line pb-[env(safe-area-inset-bottom)]'
+      }
     >
       {/* Engine */}
       <Section title="Engine" subtitle="Full-load (wide-open throttle) operation of the 8 cylinders.">
@@ -278,7 +284,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
         </div>
       </Section>
 
-      <GearboxSection {...p.gearbox} />
+      {!p.hideGearbox && <GearboxSection {...p.gearbox} />}
 
       {/* Control 1 */}
       <Section

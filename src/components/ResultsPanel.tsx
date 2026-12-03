@@ -20,13 +20,13 @@ const Row: React.FC<{ label: string; value: string; unit: string; tone?: string;
   tone = 'text-fg',
   note,
 }) => (
-  <div className="flex items-baseline justify-between gap-2 py-1">
+  <div className="flex items-baseline justify-between gap-2 py-1 max-md:py-1.5">
     <div className="min-w-0">
-      <div className="text-[13px] text-fg-soft">{label}</div>
+      <div className="text-[13px] max-md:text-sm text-fg-soft">{label}</div>
       {note && <div className="text-[11px] text-fg-muted">{note}</div>}
     </div>
     <div className="shrink-0 text-right">
-      <span data-result={label} className={`font-mono font-bold text-sm ${tone}`}>
+      <span data-result={label} className={`font-mono font-bold text-sm max-md:text-base ${tone}`}>
         {value}
       </span>
       <span className="text-[11px] text-fg-muted ml-1">{unit}</span>
@@ -41,6 +41,40 @@ const Block: React.FC<{ title: string; formula?: string; children: React.ReactNo
     <div className="divide-y divide-line">{children}</div>
   </section>
 );
+
+/**
+ * Translucent floating readout used by Presentation / Zen mode (the sidebars are hidden): live rpm, gear,
+ * power, efficiency and wall temperature, from the same thermodynamics functions as the Results panel.
+ */
+export const TelemetryPill: React.FC<{ params: EngineParams; rpm: number; gear: string; className?: string }> = ({
+  params,
+  rpm,
+  gear,
+  className = '',
+}) => {
+  const s = useMemo(() => getCycleSummary(params), [params]);
+  const op = useMemo(() => getOperatingPoint(params, rpm), [params, rpm]);
+  const st = STATUS[s.wall.status];
+  const item = (label: string, value: string, tone = 'text-fg') => (
+    <div className="flex flex-col items-center px-3 min-w-[4.5rem]">
+      <span className="text-[10px] uppercase tracking-widest text-fg-muted">{label}</span>
+      <span className={`font-mono font-bold text-sm md:text-base leading-tight ${tone}`}>{value}</span>
+    </div>
+  );
+  return (
+    <div
+      role="status"
+      aria-label="Live engine telemetry"
+      className={`flex flex-wrap items-center justify-center gap-y-1 py-1.5 rounded-2xl border border-line-strong bg-panel/70 backdrop-blur-md shadow-lg divide-x divide-line ${className}`}
+    >
+      {item('RPM', rpm.toFixed(0), 'text-accent')}
+      {item('Gear', gear)}
+      {item('Power', `${op.indicatedPowerKw.toFixed(0)} kW`, 'text-good')}
+      {item('Efficiency', `${(s.etaIndicated * 100).toFixed(1)}%`, 'text-good')}
+      {item('Wall', `${(s.wall.wallTempK - 273.15).toFixed(0)} °C`, st.text)}
+    </div>
+  );
+};
 
 /**
  * Every number here comes from src/engine/thermodynamics.ts.

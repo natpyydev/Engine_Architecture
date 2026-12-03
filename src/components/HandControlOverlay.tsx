@@ -11,6 +11,7 @@ import {
   LandmarkSmoother,
 } from '../vision/handTracker';
 import { isMobileDevice } from '../three/deviceProfile';
+import { Theme, useTheme } from '../theme';
 
 export type HandViewMode = 'ar' | 'pip';
 
@@ -24,11 +25,25 @@ interface HandControlOverlayProps {
 
 type Phase = 'starting' | 'loading-model' | 'ready' | 'error';
 
-const CYAN = '34,211,238';
-const AMBER = '251,191,36';
+/** Skeleton + badge colours (r,g,b strings) per theme: cyan / electric blue normally, crimson / neon rose in the Red Room. */
+interface SkeletonPalette {
+  line: string;
+  glow: string;
+  joint: string;
+  tip: string;
+  accent: string;
+}
+const PALETTE: Record<Theme, SkeletonPalette> = {
+  dark: { line: '34,211,238', glow: '56,150,255', joint: '186,240,255', tip: '240,252,255', accent: '96,165,250' },
+  light: { line: '8,145,178', glow: '37,99,235', joint: '165,243,252', tip: '255,255,255', accent: '37,99,235' },
+  red: { line: '255,30,66', glow: '255,30,66', joint: '255,107,129', tip: '255,228,232', accent: '255,107,129' },
+};
+
+/** Position of a landmark along its finger (1 = knuckle ... 4 = tip; 0 = wrist) for the line taper. */
+const fingerLevel = (i: number): number => (i === 0 ? 0 : ((i - 1) % 4) + 1);
 
 /** Position / size of the corner cam; the video and its skeleton canvas share it. */
-const PIP_RECT = 'absolute bottom-12 left-3 w-40 sm:w-52 aspect-[4/3] rounded-lg pointer-events-none';
+const PIP_RECT = 'absolute bottom-14 left-3 w-40 sm:w-52 aspect-[4/3] rounded-lg pointer-events-none';
 
 class ModelLoadError extends Error {}
 
@@ -82,6 +97,9 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
   actionsRef.current = actions;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const { theme } = useTheme();
+  const themeRef = useRef<Theme>(theme);
+  themeRef.current = theme;
 
   // Canvas backing-store size follows its CSS box
   const sizeRef = useRef({ w: 1, h: 1, dpr: 1 });
@@ -134,40 +152,68 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
       const offY = (h - vh * scale) / 2;
       const pt = (l: { x: number; y: number }) => ({ x: w - (offX + l.x * vw * scale), y: offY + l.y * vh * scale }); // mirrored
       const pip = modeRef.current === 'pip';
-      const glow = mobile ? 4 : 10;
+      const pal = PALETTE[themeRef.current];
+      const baseW = pip ? 1.6 : 2.8;
+      const nodeR = pip ? 1.6 : 2.4;
 
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       for (const hand of hands) {
         const p = hand.map(pt);
-        ctx.strokeStyle = `rgba(${CYAN},0.95)`;
-        ctx.shadowColor = `rgba(${CYAN},0.9)`;
-        ctx.shadowBlur = glow;
-        ctx.lineWidth = pip ? 1.5 : 2.5;
+
+        // 1. soft outer glow: one wide translucent stroke for the whole skeleton (a single blurred draw call)
+        ctx.save();
+        ctx.shadowColor = `rgba(${pal.glow},0.85)`;
+        ctx.shadowBlur = mobile ? 6 : 14;
+        ctx.strokeStyle = `rgba(${pal.glow},0.28)`;
+        ctx.lineWidth = baseW * 2.4;
         ctx.beginPath();
         for (const [a, b] of HAND_CONNECTIONS) {
           ctx.moveTo(p[a].x, p[a].y);
           ctx.lineTo(p[b].x, p[b].y);
         }
         ctx.stroke();
-        const r = pip ? 2 : 3.2;
-        ctx.fillStyle = `rgba(207,250,254,0.95)`;
+        ctx.restore();
+
+        // 2. crisp, tapered bones: thick at the knuckles, thin towards the fingertips
+        for (const [a, b] of HAND_CONNECTIONS) {
+          const level = Math.max(fingerLevel(a), fingerLevel(b));
+          const palm = level === 0 || (fingerLevel(a) === 1 && fingerLevel(b) === 1) || (a === 0 && b === 17);
+          const t = palm ? 0.55 : 1 - (level - 1) * 0.2; // 1 .. 0.4
+          ctx.strokeStyle = `rgba(${pal.line},${palm ? 0.55 : 0.55 + 0.4 * t})`;
+          ctx.lineWidth = Math.max(0.9, baseW * t * (palm ? 0.6 : 1));
+          ctx.beginPath();
+          ctx.moveTo(p[a].x, p[a].y);
+          ctx.lineTo(p[b].x, p[b].y);
+          ctx.stroke();
+        }
+
+        // 3. joint nodes
+        ctx.fillStyle = `rgba(${pal.joint},0.95)`;
         for (let i = 0; i < p.length; i++) {
           if ((FINGERTIPS as readonly number[]).includes(i)) continue;
           ctx.beginPath();
-          ctx.arc(p[i].x, p[i].y, r, 0, Math.PI * 2);
+          ctx.arc(p[i].x, p[i].y, i === 0 ? nodeR * 1.5 : nodeR, 0, Math.PI * 2);
           ctx.fill();
         }
-        ctx.fillStyle = `rgba(${AMBER},1)`;
-        ctx.shadowColor = `rgba(${AMBER},0.95)`;
+
+        // 4. fingertips: bright core + thin ring
+        ctx.lineWidth = pip ? 1 : 1.5;
         for (const i of FINGERTIPS) {
+          ctx.fillStyle = `rgba(${pal.tip},1)`;
           ctx.beginPath();
-          ctx.arc(p[i].x, p[i].y, r * 1.5, 0, Math.PI * 2);
+          ctx.arc(p[i].x, p[i].y, nodeR * 1.1, 0, Math.PI * 2);
           ctx.fill();
+          ctx.strokeStyle = `rgba(${pal.line},0.9)`;
+          ctx.beginPath();
+          ctx.arc(p[i].x, p[i].y, nodeR * 2.3, 0, Math.PI * 2);
+          ctx.stroke();
         }
+
+        // pinch: bright link between thumb and index tips
         if (status.kind === 'pinch' && hands.length === 1) {
-          ctx.strokeStyle = `rgba(${AMBER},1)`;
-          ctx.lineWidth = pip ? 1.5 : 2.5;
+          ctx.strokeStyle = `rgba(${pal.tip},0.95)`;
+          ctx.lineWidth = baseW * 0.7;
           ctx.beginPath();
           ctx.moveTo(p[4].x, p[4].y);
           ctx.lineTo(p[8].x, p[8].y);
@@ -177,43 +223,52 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
       if (status.kind === 'spread' && hands.length >= 2) {
         const a = pt(hands[0][9]);
         const b = pt(hands[1][9]);
-        ctx.strokeStyle = `rgba(${AMBER},0.95)`;
-        ctx.shadowColor = `rgba(${AMBER},0.9)`;
-        ctx.setLineDash([8, 6]);
-        ctx.lineWidth = pip ? 1.5 : 2.5;
+        ctx.strokeStyle = `rgba(${pal.accent},0.9)`;
+        ctx.setLineDash([6, 6]);
+        ctx.lineWidth = pip ? 1.2 : 1.8;
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      ctx.shadowBlur = 0;
 
-      // Gesture readout pill
+      // Gesture readout pill (theme-matched)
+      const fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
       let fontPx = pip ? 10 : 13;
-      ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.font = `600 ${fontPx}px ${fontFamily}`;
       const maxW = w - 16;
       let tw = ctx.measureText(status.label).width;
-      if (tw + 20 > maxW) {
-        fontPx = Math.max(8, Math.floor((fontPx * (maxW - 20)) / tw));
-        ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      if (tw + 30 > maxW) {
+        fontPx = Math.max(8, Math.floor((fontPx * (maxW - 30)) / tw));
+        ctx.font = `600 ${fontPx}px ${fontFamily}`;
         tw = ctx.measureText(status.label).width;
       }
       const ph = fontPx + 12;
-      const pw = tw + 20;
+      const pw = tw + 30;
       const px = (w - pw) / 2;
       const py = pip ? h - ph - 6 : 60;
       const active = status.kind !== 'none' && status.kind !== 'idle';
+      const tone = active ? pal.accent : pal.line;
+      ctx.save();
+      ctx.shadowColor = `rgba(${pal.glow},${active ? 0.7 : 0.35})`;
+      ctx.shadowBlur = mobile ? 4 : 10;
       roundRect(ctx, px, py, pw, ph, ph / 2);
-      ctx.fillStyle = 'rgba(6,10,18,0.78)';
+      ctx.fillStyle = themeRef.current === 'red' ? 'rgba(14,3,6,0.82)' : 'rgba(6,10,18,0.78)';
       ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = active ? `rgba(${AMBER},0.95)` : `rgba(${CYAN},0.7)`;
+      ctx.restore();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = `rgba(${tone},${active ? 0.95 : 0.6})`;
+      roundRect(ctx, px, py, pw, ph, ph / 2);
       ctx.stroke();
-      ctx.fillStyle = active ? `rgb(${AMBER})` : `rgb(${CYAN})`;
-      ctx.textAlign = 'center';
+      ctx.fillStyle = `rgb(${tone})`; // status dot
+      ctx.beginPath();
+      ctx.arc(px + ph / 2, py + ph / 2, Math.max(2, fontPx * 0.22), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgb(${active ? pal.tip : pal.joint})`;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(status.label, w / 2, py + ph / 2 + 0.5);
+      ctx.fillText(status.label, px + ph / 2 + fontPx * 0.5 + 6, py + ph / 2 + 0.5);
     };
 
     // ~24 fps on phones, ~30+ fps on desktops. Drift-corrected schedule so a 60 Hz rAF still averages the target.

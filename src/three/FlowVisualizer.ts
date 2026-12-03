@@ -27,6 +27,25 @@ const FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
   [3650, new THREE.Color(0xffd9a0)],
 ];
 
+// Red Room palette: ruby / neon-crimson combustion
+const RED_FLAME_OUTER_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x3a0010)],
+  [1800, new THREE.Color(0x8a0a22)],
+  [2700, new THREE.Color(0xff1e42)],
+  [3200, new THREE.Color(0xff3a6a)],
+  [3650, new THREE.Color(0xff8aa0)],
+];
+const RED_FLAME_CORE_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0xff4060)],
+  [2700, new THREE.Color(0xffd0d8)],
+  [3650, new THREE.Color(0xffe8ee)],
+];
+const RED_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x7a0018)],
+  [2700, new THREE.Color(0xff1e42)],
+  [3650, new THREE.Color(0xff6b81)],
+];
+
 function gradientColor(stops: [number, THREE.Color][], tempK: number, out: THREE.Color): THREE.Color {
   if (tempK <= stops[0][0]) return out.copy(stops[0][1]);
   for (let i = 1; i < stops.length; i++) {
@@ -48,6 +67,7 @@ export class FlowVisualizer {
   private flameOuterMeshes: THREE.Mesh[] = [];
   private chamberLights: THREE.PointLight[] = [];
 
+  private redRoom = false;
   private heatInputPct: number = 100;
   private flameBrightness: number = 1;
   private flameWidth: number = 1;
@@ -75,19 +95,29 @@ export class FlowVisualizer {
     this.applyHeatVisuals();
   }
 
+  /** Red Room theme: ruby / neon-crimson flames, chamber flashes, sparks and exhaust puffs. */
+  public setRedRoom(on: boolean) {
+    if (on === this.redRoom) return;
+    this.redRoom = on;
+    this.applyHeatVisuals();
+  }
+
   private applyHeatVisuals() {
     const h = this.heatInputPct / 100;
     const peakK = getPeakCombustionTempK(this.heatInputPct);
     this.flameBrightness = Math.min(1.2, Math.max(0.25, 0.35 + 0.65 * h));
     this.flameWidth = 0.8 + 0.2 * h;
 
+    const red = this.redRoom;
     this.flameOuterMeshes.forEach((m) =>
-      (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(FLAME_OUTER_STOPS, peakK, this.tmpColor))
+      (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(red ? RED_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS, peakK, this.tmpColor))
     );
     this.flameCoreMeshes.forEach((m) =>
-      (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(FLAME_CORE_STOPS, peakK, this.tmpColor))
+      (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(red ? RED_FLAME_CORE_STOPS : FLAME_CORE_STOPS, peakK, this.tmpColor))
     );
-    this.chamberLights.forEach((l) => l.color.copy(gradientColor(FLAME_LIGHT_STOPS, peakK, this.tmpColor)));
+    this.chamberLights.forEach((l) => l.color.copy(gradientColor(red ? RED_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS, peakK, this.tmpColor)));
+    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : 0xa5b4fc));
+    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : 0xb91c1c));
   }
 
   /** Position of the cylinder head, spark plug and bank angle for one cylinder. */

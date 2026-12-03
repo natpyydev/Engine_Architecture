@@ -17,6 +17,7 @@ const ASPECT = 0.63;
 const CHART_COLORS: Record<Theme, { grid: string; text: string; baseline: string; line: string; dot: string; dotEdge: string }> = {
   dark: { grid: 'rgba(148,163,184,0.18)', text: '#94a3b8', baseline: 'rgba(148,163,184,0.7)', line: '#38bdf8', dot: '#fbbf24', dotEdge: '#0f172a' },
   light: { grid: 'rgba(71,85,105,0.18)', text: '#475569', baseline: 'rgba(71,85,105,0.65)', line: '#0369a1', dot: '#d97706', dotEdge: '#ffffff' },
+  red: { grid: 'rgba(255,107,129,0.16)', text: '#c8929c', baseline: 'rgba(200,146,156,0.7)', line: '#ff1e42', dot: '#ff9a6e', dotEdge: '#080305' },
 };
 const PAD = { left: 40, right: 10, top: 10, bottom: 28 };
 

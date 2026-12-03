@@ -332,3 +332,15 @@ export function applyHeatMap(palette: EngineMaterialPalette, position: number) {
   set(palette.cylinderLiner, 0.4);
   set(palette.block, 0.18);
 }
+
+const HEADER_BRONZE = new THREE.Color(0xc07a4a);
+const HEADER_RUBY = new THREE.Color(0x8a0b22);
+const HEADER_GLOW = new THREE.Color(0xff1030);
+
+/** Red Room: the exhaust headers glow like deep ruby / neon-crimson hot metal; off = the normal bronze steel. */
+export function applyRedRoomMaterials(palette: EngineMaterialPalette, on: boolean) {
+  const m = palette.exhaustHeaders;
+  m.color.copy(on ? HEADER_RUBY : HEADER_BRONZE);
+  m.emissive.copy(on ? HEADER_GLOW : new THREE.Color(0x000000));
+  m.emissiveIntensity = on ? 0.55 : 0;
+}

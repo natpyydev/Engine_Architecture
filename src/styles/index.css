@@ -47,6 +47,32 @@
   --c-rose: 225 29 72;
 }
 
+:root[data-theme='red'] {
+  color-scheme: dark;
+  --c-app: 8 3 5; /* #080305 obsidian */
+  --c-panel: 12 4 7;
+  --c-raised: 24 7 13;
+  --c-raised-hover: 44 11 21;
+  --c-line: 74 13 24; /* #4a0d18 dark crimson */
+  --c-line-strong: 118 24 42;
+  --c-fg: 255 240 242;
+  --c-fg-soft: 246 208 215;
+  --c-fg-muted: 200 146 156;
+  --c-fg-faint: 184 128 138;
+  --c-brand: 190 18 60;
+  --c-accent: 255 30 66; /* #ff1e42 */
+  --c-warm: 255 150 110;
+  --c-good: 110 231 183;
+  --c-bad: 255 107 129; /* #ff6b81 */
+  --c-rose: 255 107 129;
+}
+
+/* Red Room: crimson vignette glow around the 3D viewport */
+.red-vignette {
+  background: radial-gradient(ellipse at center, transparent 52%, rgb(255 30 66 / 0.16) 100%);
+  box-shadow: inset 0 0 90px rgb(255 30 66 / 0.22), inset 0 0 18px rgb(255 30 66 / 0.25);
+}
+
 @layer base {
   *, ::before, ::after {
     box-sizing: border-box;
@@ -131,8 +157,8 @@
   box-shadow: 0 0 0 1px rgb(var(--c-line-strong)), 0 1px 4px rgb(0 0 0 / 0.35);
 }
 .lab-range::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   border-radius: 9999px;
   background: var(--range-color);
   border: 3px solid rgb(var(--c-panel));
@@ -177,4 +203,27 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+/* Phones: larger slider thumbs (24px) and a taller hit area for thumb control */
+@media (max-width: 767px) {
+  .lab-range {
+    height: 40px;
+  }
+  .lab-range::-webkit-slider-thumb {
+    width: 26px;
+    height: 26px;
+    margin-top: -10px;
+  }
+  .lab-range::-moz-range-thumb {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

@@ -3,7 +3,9 @@ import { EngineCanvas, EngineCanvasHandle } from './three/EngineCanvas';
 import { ControlPanel, ANIMATION_SPEEDS, RPM_RANGE } from './components/ControlPanel';
 import { HandControlOverlay, HandViewMode } from './components/HandControlOverlay';
 import type { GestureActions } from './vision/handTracker';
-import { ResultsPanel } from './components/ResultsPanel';
+import { ResultsPanel, TelemetryPill } from './components/ResultsPanel';
+import { GearboxSection } from './components/GearboxSection';
+import { useMediaQuery } from './useMediaQuery';
 import { PVDiagram } from './components/PVDiagram';
 import { computeAllCylindersTelemetry } from './engine/firingOrder';
 import {
@@ -32,11 +34,11 @@ import {
   lockedRpm,
   stepDrivetrain,
 } from './engine/drivetrain';
-import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand } from 'lucide-react';
+import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2 } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
 
-type MobileTab = 'controls' | 'results';
+type MobileTab = 'controls' | 'gearbox' | 'results';
 
 /** Start paused for people who asked their OS to reduce motion. */
 const prefersReducedMotion = (): boolean =>
@@ -52,8 +54,15 @@ export const App: React.FC = () => {
   const [animationFactor, setAnimationFactor] = useState<number>(ANIMATION_SPEEDS[1].factor);
   const [viewMode, setViewMode] = useState<ViewMode>('cutaway');
   const [explodeAmount, setExplodeAmount] = useState<number>(0.7);
-  const [tab, setTab] = useState<MobileTab>('controls'); // phones/tablets show one panel at a time
+  const [tab, setTab] = useState<MobileTab>('controls'); // phones: one panel at a time in the bottom sheet
+  const [sheetOpen, setSheetOpen] = useState<boolean>(false); // collapsed by default: the engine gets the screen
+  const [sheetTall, setSheetTall] = useState<boolean>(false);
+  const isMobile = useMediaQuery('(max-width: 767px)');
+  const [zen, setZen] = useState<boolean>(false); // desktop Presentation / Zen HUD mode
   const { theme } = useTheme();
+  useEffect(() => {
+    soundEngine.setRedRoom(theme === 'red'); // Red Room theme -> dark synth BGM
+  }, [theme]);
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
@@ -149,6 +158,7 @@ export const App: React.FC = () => {
       const k = e.key.toLowerCase();
       if (k === 'e') shiftUp();
       else if (k === 'q') shiftDown();
+      else if (k === 'h' && window.matchMedia('(min-width: 768px)').matches) setZen((v) => !v);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -229,32 +239,82 @@ export const App: React.FC = () => {
     [shiftUp, togglePlaying]
   );
 
-  const tabBtn = (id: MobileTab, label: string, icon: React.ReactNode) => (
-    <button
-      type="button"
-      onClick={() => setTab(id)}
-      aria-pressed={tab === id}
-      className={`flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] text-sm font-semibold transition border-b-2 ${
-        tab === id
-          ? 'text-accent border-accent bg-raised'
-          : 'text-fg-muted border-transparent hover:text-fg hover:bg-raised'
-      }`}
-    >
-      {icon}
-      {label}
-    </button>
+  const gearboxProps = {
+    gear,
+    engineRpm,
+    speedKmh: driveView.speedKmh,
+    shifting: driveView.shifting,
+    notice: gearNotice,
+    onShiftTo: requestGear,
+    onShiftUp: shiftUp,
+    onShiftDown: shiftDown,
+  };
+
+  const controlPanel = (embedded: boolean) => (
+    <ControlPanel
+      embedded={embedded}
+      hideGearbox={embedded}
+      params={params}
+      onChangeParams={handleChangeParams}
+      rpm={rpm}
+      onChangeRpm={setRpm}
+      playing={playing}
+      onTogglePlaying={togglePlaying}
+      animationFactor={animationFactor}
+      onChangeAnimationFactor={setAnimationFactor}
+      viewMode={viewMode}
+      onChangeViewMode={setViewMode}
+      explodeAmount={explodeAmount}
+      onChangeExplodeAmount={setExplodeAmount}
+      onResetAll={handleResetAll}
+      gearbox={gearboxProps}
+    />
   );
+
+  const resultsContent = (
+    <>
+      <ResultsPanel params={params} rpm={engineRpm} />
+      <PVDiagram params={params} cylinder={cylinder1} />
+    </>
+  );
+
+  const sheetTab = (id: MobileTab, label: string, icon: React.ReactNode) => {
+    const selected = sheetOpen && tab === id;
+    return (
+      <button
+        key={id}
+        type="button"
+        role="tab"
+        id={`sheet-tab-${id}`}
+        aria-selected={selected}
+        aria-controls="sheet-panel"
+        onClick={() => {
+          if (selected) setSheetOpen(false);
+          else {
+            setTab(id);
+            setSheetOpen(true);
+          }
+        }}
+        className={`flex-1 inline-flex items-center justify-center gap-1.5 min-h-[48px] text-sm font-semibold transition border-t-2 ${
+          selected ? 'text-accent border-accent bg-raised' : 'text-fg-muted border-transparent hover:text-fg'
+        }`}
+      >
+        {icon}
+        {label}
+      </button>
+    );
+  };
 
   return (
     <div className="flex flex-col h-dvh w-full bg-app text-fg font-sans">
-      <header className="shrink-0 min-h-12 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-3 border-b border-line bg-panel">
-        <div className="min-w-0 flex items-baseline gap-3 py-2">
+      <header className="shrink-0 min-h-12 pl-[max(0.75rem,env(safe-area-inset-left))] md:pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-2 md:gap-3 border-b border-line bg-panel">
+        <div className="min-w-0 shrink flex items-baseline gap-3 py-2">
           <h1 className="text-sm sm:text-base font-extrabold tracking-widest uppercase text-fg truncate">Physics Engine Lab</h1>
           <span className="hidden sm:inline text-xs text-fg-muted whitespace-nowrap">
             Four-stroke V8 · {getTotalDisplacementL(params).toFixed(2)} L · Otto cycle
           </span>
         </div>
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 py-1 overflow-x-auto no-scrollbar [&>*]:shrink-0">
           <span className="hidden 2xl:inline text-[11px] text-fg-faint">Physics 2 Performance Task · Group 6</span>
           <AudioControls />
           <button
@@ -282,16 +342,31 @@ export const App: React.FC = () => {
             <Hand className="w-[18px] h-[18px] text-accent" aria-hidden="true" />
             <span className="hidden sm:inline text-xs font-semibold">Hand Control</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setZen((v) => !v)}
+            aria-pressed={zen}
+            aria-keyshortcuts="H"
+            title={zen ? 'Show the control panels (H)' : 'Hide the panels: Presentation mode (H)'}
+            className={`hidden md:inline-flex items-center justify-center gap-1.5 h-10 min-w-10 px-2.5 rounded-lg border transition ${
+              zen
+                ? 'border-accent bg-raised text-accent'
+                : 'border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover'
+            }`}
+          >
+            {zen ? <Eye className="w-[18px] h-[18px]" aria-hidden="true" /> : <EyeOff className="w-[18px] h-[18px]" aria-hidden="true" />}
+            <span className="hidden lg:inline text-xs font-semibold">{zen ? 'Show UI' : 'Hide UI'}</span>
+          </button>
           <ThemeToggle />
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row max-lg:landscape:flex-row">
-        {/* 3D engine: top of the screen on phones, centre column on desktop */}
-        <main
-          aria-label="3D engine view"
-          className="relative isolate shrink-0 min-w-0 h-[40dvh] min-h-[220px] lg:h-auto lg:flex-1 lg:order-2 max-lg:landscape:h-auto max-lg:landscape:flex-1 bg-app"
-        >
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        {/* Desktop / tablet: controls column */}
+        {!isMobile && !zen && controlPanel(false)}
+
+        {/* 3D engine: fills everything the panels leave free */}
+        <main aria-label="3D engine view" className="relative isolate flex-1 min-h-0 min-w-0 bg-app">
           {handControl && (
             <HandControlOverlay mode={handMode} onModeChange={setHandMode} onClose={closeHandControl} actions={gestureActions} />
           )}
@@ -305,6 +380,7 @@ export const App: React.FC = () => {
             engineParams={params}
             theme={theme}
           />
+          {theme === 'red' && <div aria-hidden="true" className="red-vignette absolute inset-0 z-[2] pointer-events-none" />}
           <button
             type="button"
             onClick={togglePlaying}
@@ -314,50 +390,69 @@ export const App: React.FC = () => {
           >
             {playing ? <Pause className="w-5 h-5" aria-hidden="true" /> : <Play className="w-5 h-5" aria-hidden="true" />}
           </button>
+          {!isMobile && zen && (
+            <TelemetryPill
+              params={params}
+              rpm={engineRpm}
+              gear={gear === 'N' ? 'N' : String(gear)}
+              className="absolute bottom-16 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-2rem)]"
+            />
+          )}
         </main>
 
-        {/* Panels: stacked under the 3D view on phones (switch with the tabs), side columns on desktop */}
-        <div className="flex-1 min-h-0 min-w-0 flex flex-col lg:contents max-lg:landscape:flex-none max-lg:landscape:w-[min(24rem,48vw)] max-lg:landscape:border-l max-lg:landscape:border-line">
-          <div className="lg:hidden shrink-0 flex border-y border-line bg-panel max-lg:landscape:border-t-0">
-            {tabBtn('controls', 'Controls', <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />)}
-            {tabBtn('results', 'Results', <BarChart3 className="w-4 h-4" aria-hidden="true" />)}
-          </div>
-
-          <ControlPanel
-            className={tab === 'controls' ? '' : 'hidden lg:block'}
-            params={params}
-            onChangeParams={handleChangeParams}
-            rpm={rpm}
-            onChangeRpm={setRpm}
-            playing={playing}
-            onTogglePlaying={togglePlaying}
-            animationFactor={animationFactor}
-            onChangeAnimationFactor={setAnimationFactor}
-            viewMode={viewMode}
-            onChangeViewMode={setViewMode}
-            explodeAmount={explodeAmount}
-            onChangeExplodeAmount={setExplodeAmount}
-            onResetAll={handleResetAll}
-            gearbox={{
-              gear,
-              engineRpm,
-              speedKmh: driveView.speedKmh,
-              shifting: driveView.shifting,
-              notice: gearNotice,
-              onShiftTo: requestGear,
-              onShiftUp: shiftUp,
-              onShiftDown: shiftDown,
-            }}
-          />
-
-          <aside
-            aria-label="Results"
-            className={`${tab === 'results' ? '' : 'hidden lg:block'} flex-1 min-h-0 overflow-y-auto bg-panel pb-[env(safe-area-inset-bottom)] lg:flex-none lg:h-full lg:w-72 xl:w-80 lg:shrink-0 lg:order-3 lg:border-l lg:border-line`}
-          >
-            <ResultsPanel params={params} rpm={engineRpm} />
-            <PVDiagram params={params} cylinder={cylinder1} />
+        {/* Desktop / tablet: results column */}
+        {!isMobile && !zen && (
+          <aside aria-label="Results" className="h-full w-60 lg:w-72 xl:w-80 shrink-0 overflow-y-auto bg-panel border-l border-line pb-[env(safe-area-inset-bottom)]">
+            {resultsContent}
           </aside>
-        </div>
+        )}
+
+        {/* Phones: one collapsible bottom sheet with three tabs */}
+        {isMobile && (
+          <section
+            aria-label="Engine panels"
+            className="shrink-0 bg-panel border-t border-line-strong rounded-t-2xl shadow-[0_-6px_20px_rgb(0_0_0/0.35)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
+          >
+            <div className="flex items-stretch">
+              <div role="tablist" aria-label="Panels" className="flex flex-1 min-w-0">
+                {sheetTab('controls', 'Controls', <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />)}
+                {sheetTab('gearbox', 'Gearbox', <Cog className="w-4 h-4" aria-hidden="true" />)}
+                {sheetTab('results', 'Results', <BarChart3 className="w-4 h-4" aria-hidden="true" />)}
+              </div>
+              {sheetOpen && (
+                <button
+                  type="button"
+                  onClick={() => setSheetTall((v) => !v)}
+                  aria-label={sheetTall ? 'Make the panel smaller' : 'Make the panel taller'}
+                  className="w-11 inline-flex items-center justify-center text-fg-muted hover:text-fg"
+                >
+                  {sheetTall ? <Minimize2 className="w-4 h-4" aria-hidden="true" /> : <Maximize2 className="w-4 h-4" aria-hidden="true" />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSheetOpen((v) => !v)}
+                aria-expanded={sheetOpen}
+                aria-label={sheetOpen ? 'Collapse panels' : 'Expand panels'}
+                className="w-11 inline-flex items-center justify-center text-fg-muted hover:text-fg"
+              >
+                {sheetOpen ? <ChevronDown className="w-5 h-5" aria-hidden="true" /> : <ChevronUp className="w-5 h-5" aria-hidden="true" />}
+              </button>
+            </div>
+            {sheetOpen && (
+              <div
+                id="sheet-panel"
+                role="tabpanel"
+                aria-labelledby={`sheet-tab-${tab}`}
+                className={`${sheetTall ? 'h-[46dvh]' : 'h-[22dvh] min-h-[150px]'} overflow-y-auto overscroll-contain border-t border-line`}
+              >
+                {tab === 'controls' && controlPanel(true)}
+                {tab === 'gearbox' && <GearboxSection {...gearboxProps} />}
+                {tab === 'results' && resultsContent}
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       <PhysicsAssistant open={assistantOpen} onClose={closeAssistant} params={params} rpm={engineRpm} />

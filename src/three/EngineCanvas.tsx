@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, useCallba
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { createEngineMaterials, EngineMaterialPalette, applyCylinderMaterial, applyHeatMap } from './materials';
+import { createEngineMaterials, EngineMaterialPalette, applyCylinderMaterial, applyHeatMap, applyRedRoomMaterials } from './materials';
 import { V8Assembly } from './V8Assembly';
 import { FlowVisualizer } from './FlowVisualizer';
 import { CylinderTelemetry, ViewMode } from '../engine/types';
@@ -17,7 +17,56 @@ import { getRenderProfile } from './deviceProfile';
 const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; floorOpacity: number; exposure: number }> = {
   dark: { bg: 0x06080d, grid: 0x334155, gridFaint: 0x0f172a, floorOpacity: 0.35, exposure: 1.2 },
   light: { bg: 0xe9eef5, grid: 0x94a3b8, gridFaint: 0xcbd5e1, floorOpacity: 0.18, exposure: 1.05 },
+  red: { bg: 0x090204, grid: 0x7a1428, gridFaint: 0x2a0710, floorOpacity: 0.55, exposure: 1.15 },
 };
+
+/** Studio lighting per theme: [colour, intensity]. The Red Room swaps the cool studio for crimson / magenta drama. */
+interface LightLook {
+  ambient: [number, number];
+  key: [number, number];
+  fill: [number, number];
+  rim: [number, number];
+  under: number; // warm red underglow intensity
+  env: number; // image-based lighting strength
+}
+const STUDIO: LightLook = {
+  ambient: [0xffffff, 0.5],
+  key: [0xfffaed, 2.0],
+  fill: [0x93c5fd, 1.3],
+  rim: [0x0ea5e9, 1.5],
+  under: 0,
+  env: 1,
+};
+const LIGHT_LOOK: Record<Theme, LightLook> = {
+  dark: STUDIO,
+  light: STUDIO,
+  red: {
+    ambient: [0x4a0c1a, 0.9],
+    key: [0xff8a7a, 1.5],
+    fill: [0xff2d78, 1.5],
+    rim: [0xff1e42, 3.2],
+    under: 160,
+    env: 0.35,
+  },
+};
+
+/** Smooth camera angles (position + look-at target) for the preset bar. Crankshaft axis = Z, banks tilt towards +/-X. */
+export type CameraPresetId = 'iso' | 'piston' | 'crank' | 'valve';
+const CAMERA_PRESETS: { id: CameraPresetId; label: string; short: string; pos: [number, number, number]; target: [number, number, number] }[] = [
+  { id: 'iso', label: 'Isometric', short: 'Iso', pos: [23, 21, 29], target: [0, 3, 0] },
+  { id: 'piston', label: 'Piston & Spark', short: 'Piston', pos: [16, 12, 13], target: [6.6, 6.8, 2.9] },
+  { id: 'crank', label: 'Crankshaft', short: 'Crank', pos: [-13, 3, 21], target: [0, 0, 0] },
+  { id: 'valve', label: 'Valve Train', short: 'Valve', pos: [0, 27, 13], target: [0, 9, 0] },
+];
+const PRESET_MS = 900;
+
+interface CamTween {
+  fromP: THREE.Vector3;
+  fromT: THREE.Vector3;
+  toP: THREE.Vector3;
+  toT: THREE.Vector3;
+  start: number;
+}
 
 /** Keep the engine fully in frame on narrow (portrait) canvases by widening the vertical field of view. */
 const BASE_FOV = 45;
@@ -69,12 +118,23 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
   const themeRef = useRef<Theme>(theme);
   themeRef.current = theme;
   const controlsRef = useRef<OrbitControls | null>(null);
+  const tweenRef = useRef<CamTween | null>(null);
+  const [activePreset, setActivePreset] = useState<CameraPresetId | null>('iso');
+  const lightsRef = useRef<{
+    ambient: THREE.AmbientLight;
+    key: THREE.DirectionalLight;
+    fill: THREE.DirectionalLight;
+    rim: THREE.DirectionalLight;
+    under: THREE.PointLight;
+  } | null>(null);
+  const embersRef = useRef<THREE.Points | null>(null);
   const pendingOrbit = useRef({ theta: 0, phi: 0 });
 
   useImperativeHandle(
     ref,
     () => ({
       orbit: (dx, dy) => {
+        tweenRef.current = null;
         pendingOrbit.current.theta -= dx * ORBIT_YAW_GAIN;
         pendingOrbit.current.phi -= dy * ORBIT_PITCH_GAIN;
       },
@@ -95,6 +155,23 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
   latestProps.current = { telemetryList, crankAngle, viewMode, explodedProgress, engineParams };
   const appliedParamsRef = useRef<EngineParams | null>(null);
   const appliedMaterialRef = useRef<CylinderMaterialId | null>(null);
+
+  const goToPreset = useCallback((id: CameraPresetId) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    const preset = CAMERA_PRESETS.find((p) => p.id === id);
+    if (!camera || !controls || !preset) return;
+    pendingOrbit.current.theta = 0;
+    pendingOrbit.current.phi = 0;
+    tweenRef.current = {
+      fromP: camera.position.clone(),
+      fromT: controls.target.clone(),
+      toP: new THREE.Vector3(...preset.pos),
+      toT: new THREE.Vector3(...preset.target),
+      start: performance.now(),
+    };
+    setActivePreset(id);
+  }, []);
 
   // Save the current 3D view as a PNG (used for the figures in the technical binder)
   const handleCaptureScreenshot = useCallback(() => {
@@ -171,6 +248,11 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     controls.target.set(0, 3, 0);
     controls.maxPolarAngle = Math.PI * 0.95;
     controlsRef.current = controls;
+    // Grabbing the view with the mouse / finger takes over from a running preset move
+    controls.addEventListener('start', () => {
+      tweenRef.current = null;
+      setActivePreset(null);
+    });
     const orbitOffset = new THREE.Vector3();
     const orbitSph = new THREE.Spherical();
 
@@ -201,6 +283,56 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     const rimLight = new THREE.DirectionalLight(0x0ea5e9, 1.5);
     rimLight.position.set(0, -12, -18);
     scene.add(rimLight);
+
+    // Red Room: warm red underglow (off in the other themes)
+    const underGlow = new THREE.PointLight(0xff1030, 0, 45, 2);
+    underGlow.position.set(0, -3.4, 0);
+    scene.add(underGlow);
+    lightsRef.current = { ambient: ambientLight, key: keyLight, fill: fillLight, rim: rimLight, under: underGlow };
+
+    // Red Room: slow floating embers / dust (visible only in that theme)
+    const emberCount = profile.isMobile ? 70 : 160;
+    const emberPos = new Float32Array(emberCount * 3);
+    const emberSpeed = new Float32Array(emberCount);
+    const emberPhase = new Float32Array(emberCount);
+    const spawnEmber = (i: number, anywhere: boolean) => {
+      emberPos[i * 3] = (Math.random() - 0.5) * 48;
+      emberPos[i * 3 + 1] = anywhere ? -5 + Math.random() * 32 : -5 + Math.random() * 2;
+      emberPos[i * 3 + 2] = (Math.random() - 0.5) * 48;
+      emberSpeed[i] = 0.35 + Math.random() * 0.9;
+      emberPhase[i] = Math.random() * Math.PI * 2;
+    };
+    for (let i = 0; i < emberCount; i++) spawnEmber(i, true);
+    const emberGeo = new THREE.BufferGeometry();
+    emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+    const spriteCanvas = document.createElement('canvas');
+    spriteCanvas.width = spriteCanvas.height = 32;
+    const sctx = spriteCanvas.getContext('2d');
+    if (sctx) {
+      const grad = sctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, 32, 32);
+    }
+    const emberTex = new THREE.CanvasTexture(spriteCanvas);
+    const emberMat = new THREE.PointsMaterial({
+      map: emberTex,
+      color: 0xff4a5a,
+      size: 0.38,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    });
+    const embers = new THREE.Points(emberGeo, emberMat);
+    embers.frustumCulled = false;
+    embers.visible = false;
+    scene.add(embers);
+    embersRef.current = embers;
+    let lastFrame = performance.now();
 
     // Reflective Metallic Ground Grid & Shadow Receiver
     const floorGeo = new THREE.PlaneGeometry(60, 60);
@@ -311,6 +443,31 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     let wall = getWallThermalState(latestProps.current.engineParams);
     const animate = () => {
       animId = requestAnimationFrame(animate);
+      const nowMs = performance.now();
+      const frameDt = Math.min(0.1, (nowMs - lastFrame) / 1000);
+      lastFrame = nowMs;
+
+      // Camera preset move (ease in-out)
+      const tw = tweenRef.current;
+      if (tw) {
+        const k = Math.min(1, (nowMs - tw.start) / PRESET_MS);
+        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+        camera.position.lerpVectors(tw.fromP, tw.toP, e);
+        controls.target.lerpVectors(tw.fromT, tw.toT, e);
+        if (k >= 1) tweenRef.current = null;
+      }
+
+      // Red Room embers drift upwards and sway, then respawn near the floor
+      if (embers.visible) {
+        const t = nowMs / 1000;
+        for (let i = 0; i < emberCount; i++) {
+          emberPos[i * 3 + 1] += emberSpeed[i] * frameDt;
+          emberPos[i * 3] += Math.sin(t * 0.6 + emberPhase[i]) * 0.25 * frameDt;
+          emberPos[i * 3 + 2] += Math.cos(t * 0.5 + emberPhase[i]) * 0.25 * frameDt;
+          if (emberPos[i * 3 + 1] > 27) spawnEmber(i, false);
+        }
+        emberGeo.attributes.position.needsUpdate = true;
+      }
 
       // Hand-gesture orbit: ease towards the requested rotation so ~30 Hz tracking looks smooth at 60 Hz
       const po = pendingOrbit.current;
@@ -406,6 +563,11 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       container.removeEventListener('mousemove', handlePointerMove);
       controlsRef.current = null;
+      lightsRef.current = null;
+      embersRef.current = null;
+      emberGeo.dispose();
+      emberMat.dispose();
+      emberTex.dispose();
       renderer.dispose();
       pmremGenerator.dispose();
       if (container.contains(renderer.domElement)) {
@@ -430,6 +592,25 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       else scene.fog = new THREE.FogExp2(t.bg, 0.006);
     }
     if (gridRef.current) gridRef.current.visible = !transparent;
+
+    // Studio lights, image-based lighting, embers, exhaust-header glow and flame palette follow the theme
+    const look = LIGHT_LOOK[theme];
+    const lights = lightsRef.current;
+    if (lights) {
+      lights.ambient.color.setHex(look.ambient[0]);
+      lights.ambient.intensity = look.ambient[1];
+      lights.key.color.setHex(look.key[0]);
+      lights.key.intensity = look.key[1];
+      lights.fill.color.setHex(look.fill[0]);
+      lights.fill.intensity = look.fill[1];
+      lights.rim.color.setHex(look.rim[0]);
+      lights.rim.intensity = look.rim[1];
+      lights.under.intensity = look.under;
+    }
+    scene.environmentIntensity = look.env;
+    if (embersRef.current) embersRef.current.visible = theme === 'red';
+    if (materialsRef.current) applyRedRoomMaterials(materialsRef.current, theme === 'red');
+    visualizerRef.current?.setRedRoom(theme === 'red');
     renderer.toneMappingExposure = t.exposure;
     if (floorMatRef.current) floorMatRef.current.opacity = t.floorOpacity;
     const grid = gridRef.current;
@@ -468,12 +649,35 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
         onClick={handleCaptureScreenshot}
         className="absolute bottom-3 right-3 z-10 min-h-[44px] bg-panel/90 hover:bg-raised-hover text-fg-soft hover:text-fg border border-line-strong rounded-lg px-3 py-1.5 shadow-lg backdrop-blur flex items-center gap-1.5 text-xs font-sans"
         title="Save the current 3D view as a PNG image"
+        aria-label="Save image"
       >
         <Camera className="w-4 h-4 text-accent" aria-hidden="true" />
-        Save image
+        <span className="hidden md:inline">Save image</span>
       </button>
 
-      <div className="absolute bottom-3 left-3 z-10 pointer-events-none text-[11px] text-fg-soft font-sans max-w-[45%] bg-panel/75 rounded-md px-2 py-1">
+      <div
+        role="group"
+        aria-label="Camera angle"
+        className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex max-w-[calc(100%-6.5rem)] md:max-w-[calc(100%-15rem)] overflow-x-auto no-scrollbar rounded-full border border-line-strong bg-panel/80 backdrop-blur p-0.5 shadow-lg font-sans"
+      >
+        {CAMERA_PRESETS.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onClick={() => goToPreset(c.id)}
+            aria-pressed={activePreset === c.id}
+            title={`Camera: ${c.label}`}
+            className={`shrink-0 min-h-[36px] px-3 rounded-full text-xs font-semibold whitespace-nowrap transition ${
+              activePreset === c.id ? 'bg-accent text-app' : 'text-fg-soft hover:text-fg'
+            }`}
+          >
+            <span className="md:hidden">{c.short}</span>
+            <span className="hidden md:inline">{c.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="hidden lg:block absolute bottom-3 left-3 z-10 pointer-events-none text-[11px] text-fg-soft font-sans max-w-[45%] bg-panel/75 rounded-md px-2 py-1">
         Drag to rotate · pinch or scroll to zoom
       </div>
     </div>

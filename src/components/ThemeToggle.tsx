@@ -1,21 +1,34 @@
 import React from 'react';
-import { Moon, Sun } from 'lucide-react';
-import { useTheme } from '../theme';
+import { Flame, Moon, Sun } from 'lucide-react';
+import { Theme, useTheme } from '../theme';
 
-/** Header button that switches between the dark (default) and light theme. */
+const OPTIONS: { id: Theme; label: string; icon: React.ReactNode }[] = [
+  { id: 'dark', label: 'Dark', icon: <Moon className="w-[18px] h-[18px]" aria-hidden="true" /> },
+  { id: 'light', label: 'Light', icon: <Sun className="w-[18px] h-[18px]" aria-hidden="true" /> },
+  { id: 'red', label: 'Red Room', icon: <Flame className="w-[18px] h-[18px]" aria-hidden="true" /> },
+];
+
+/** Header switcher: Dark (default), Light and the atmospheric Red Room theme. */
 export const ThemeToggle: React.FC = () => {
-  const { theme, toggleTheme } = useTheme();
-  const toLight = theme === 'dark';
+  const { theme, setTheme } = useTheme();
   return (
-    <button
-      type="button"
-      onClick={toggleTheme}
-      aria-label={toLight ? 'Switch to light theme' : 'Switch to dark theme'}
-      title={toLight ? 'Light theme' : 'Dark theme'}
-      className="inline-flex items-center justify-center gap-1.5 h-10 min-w-10 px-2.5 rounded-lg border border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover transition"
-    >
-      {toLight ? <Sun className="w-[18px] h-[18px]" aria-hidden="true" /> : <Moon className="w-[18px] h-[18px]" aria-hidden="true" />}
-      <span className="hidden sm:inline text-xs font-semibold">{toLight ? 'Light' : 'Dark'}</span>
-    </button>
+    <div role="group" aria-label="Theme" className="flex shrink-0 items-center rounded-lg border border-line-strong bg-raised overflow-hidden">
+      {OPTIONS.map((o, i) => (
+        <button
+          key={o.id}
+          type="button"
+          onClick={() => setTheme(o.id)}
+          aria-pressed={theme === o.id}
+          aria-label={`${o.label} theme`}
+          title={`${o.label} theme`}
+          className={`inline-flex items-center justify-center gap-1.5 h-10 min-w-9 px-2 text-xs font-semibold transition ${
+            i > 0 ? 'border-l border-line-strong' : ''
+          } ${theme === o.id ? 'bg-accent/15 text-accent' : 'text-fg-muted hover:text-fg hover:bg-raised-hover'}`}
+        >
+          {o.icon}
+          <span className="hidden 2xl:inline">{o.label}</span>
+        </button>
+      ))}
+    </div>
   );
 };
