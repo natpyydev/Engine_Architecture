@@ -17,7 +17,7 @@ import {
   isModelCached,
 } from '../workers/physicsAiClient';
 import { isMobileDevice } from '../three/deviceProfile';
-import { Speaker, isSpeechSupported } from '../engine/speech';
+import { Speaker, isSpeechSupported, previewVoice, resolveVoice, saveVoiceName, subscribeToVoices } from '../engine/speech';
 
 interface PhysicsAssistantProps {
   open: boolean;
@@ -35,6 +35,10 @@ interface ChatMessage {
 }
 
 const MB = 1024 * 1024;
+
+/** Compact dropdown text: "Microsoft Aria Online (Natural) - English (United States)" -> "Aria Online (Natural) · en-US" */
+const voiceLabel = (v: SpeechSynthesisVoice): string =>
+  `${v.name.replace(/^Microsoft\s+/i, '').replace(/\s+-\s+English.*$/i, '')} · ${v.lang.replace('_', '-')}`;
 
 const WELCOME: ChatMessage = {
   id: 0,
@@ -59,6 +63,8 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
   const [cached, setCached] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingId, setSpeakingId] = useState<number | null>(null);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceName, setVoiceName] = useState<string>('');
   const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
 
   const clientRef = useRef<PhysicsAiClient | null>(null);
@@ -71,6 +77,15 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
   const ttsSupported = useMemo(() => isSpeechSupported(), []);
   const latest = useRef({ params, rpm, messages });
   latest.current = { params, rpm, messages };
+
+  // English voices load asynchronously (Chrome / Android / Windows): refresh on 'voiceschanged'
+  useEffect(() => {
+    if (!ttsSupported) return;
+    return subscribeToVoices((list) => {
+      setVoices(list);
+      setVoiceName(resolveVoice()?.name ?? ''); // saved choice if still installed, otherwise the clearest voice
+    });
+  }, [ttsSupported]);
 
   const getSpeaker = useCallback((): Speaker => {
     if (!speakerRef.current) speakerRef.current = new Speaker(setSpeakingId);
@@ -246,6 +261,15 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
     if (!next) speakerRef.current?.cancel();
   };
 
+  const changeVoice = (name: string) => {
+    saveVoiceName(name);
+    setVoiceName(name);
+    if (autoSpeakRef.current) {
+      speakerRef.current?.cancel();
+      previewVoice(name, 'Voice updated.'); // let the user hear the difference right away
+    }
+  };
+
   /** Speaker button on a bubble: replay that answer, or stop if it is being read. */
   const toggleSpeakMessage = (m: ChatMessage) => {
     const sp = getSpeaker();
@@ -307,9 +331,29 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
         <header className="shrink-0 flex items-center justify-between gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] lg:pt-2 pb-2 border-b border-line">
           <div className="flex items-center gap-2 min-w-0">
             <Bot className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
-            <h2 className="text-sm font-extrabold uppercase tracking-widest truncate">Physics Tutor</h2>
+            <h2 className="hidden sm:block text-sm font-extrabold uppercase tracking-widest truncate">Physics Tutor</h2>
           </div>
           <div className="flex items-center gap-1">
+          {ttsSupported && (
+            <select
+              value={voiceName}
+              onChange={(e) => changeVoice(e.target.value)}
+              disabled={voices.length === 0}
+              aria-label="Tutor voice"
+              title="Choose the voice used to read answers aloud"
+              className="h-10 w-[6.75rem] sm:w-36 rounded-lg border border-line-strong bg-raised px-1.5 text-xs text-fg truncate disabled:opacity-40"
+            >
+              {voices.length === 0 ? (
+                <option value="">System voice</option>
+              ) : (
+                voices.map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {voiceLabel(v)}
+                  </option>
+                ))
+              )}
+            </select>
+          )}
           <button
             type="button"
             onClick={toggleAutoSpeak}

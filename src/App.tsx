@@ -14,6 +14,22 @@ import { ViewMode } from './engine/types';
 import { ThemeToggle } from './components/ThemeToggle';
 import { useTheme } from './theme';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
+import { AudioControls } from './components/AudioControls';
+import { soundEngine } from './audio/soundEngine';
+import {
+  Gear,
+  GEAR_ORDER,
+  INITIAL_DRIVETRAIN,
+  DrivetrainState,
+  IDLE_RPM,
+  REDLINE_RPM,
+  SHIFT_TIME_S,
+  canShiftTo,
+  estimateTorqueNm,
+  kmh,
+  lockedRpm,
+  stepDrivetrain,
+} from './engine/drivetrain';
 import { Pause, Play, SlidersHorizontal, BarChart3, Bot } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
@@ -44,32 +60,135 @@ export const App: React.FC = () => {
     setParams((prev) => sanitizeEngineParams({ ...prev, ...patch }));
   }, []);
 
+  // ---- Drivetrain: 6-speed gearbox that couples road speed to engine rpm --------------------------------------
+  // The state lives in refs (stepped every animation frame); React only gets a throttled copy for the readouts.
+  const [gear, setGear] = useState<Gear>('N');
+  const gearRef = useRef<Gear>('N');
+  const driveRef = useRef<DrivetrainState>({ ...INITIAL_DRIVETRAIN, rpm: DEFAULT_RPM });
+  const [driveView, setDriveView] = useState({ rpm: DEFAULT_RPM, speedKmh: 0, shifting: false });
+  const [gearNotice, setGearNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<number | null>(null);
+  const engineRpm = driveView.rpm; // actual engine speed (what the physics, the animation and the tutor use)
+
+  const publishDrive = useCallback(() => {
+    const d = driveRef.current;
+    const next = { rpm: Math.round(d.rpm / 10) * 10, speedKmh: Math.round(kmh(d.speedMps)), shifting: d.shiftT > 0 };
+    setDriveView((prev) => (prev.rpm === next.rpm && prev.speedKmh === next.speedKmh && prev.shifting === next.shifting ? prev : next));
+  }, []);
+
+  const showGearNotice = useCallback((msg: string) => {
+    setGearNotice(msg);
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setGearNotice(null), 2200);
+  }, []);
+
+  const loopState = useRef({ playing, rpm, animationFactor, heatPct: params.heatInputPct, torqueNm: 0 });
+  loopState.current = {
+    playing,
+    rpm,
+    animationFactor,
+    heatPct: params.heatInputPct,
+    torqueNm: estimateTorqueNm(getTotalDisplacementL(params), params.heatInputPct),
+  };
+
+  const requestGear = useCallback(
+    (target: Gear) => {
+      const current = gearRef.current;
+      if (target === current) return;
+      const d = driveRef.current;
+      if (!canShiftTo(d.speedMps, target)) {
+        showGearNotice(`Shift to ${target} blocked: the engine would exceed ${REDLINE_RPM} rpm. Slow down first.`);
+        return;
+      }
+      const direction = GEAR_ORDER.indexOf(target) > GEAR_ORDER.indexOf(current) ? 'up' : 'down';
+      gearRef.current = target;
+      setGear(target);
+      if (loopState.current.playing) {
+        d.shiftT = target === 'N' ? 0 : SHIFT_TIME_S; // clutch-open time, the rpm glides into the new ratio
+        soundEngine.playShift(direction);
+      } else {
+        // Paused: no motion, so just jump to the rpm the new gear gives at this road speed
+        d.rpm = target === 'N' ? Math.max(IDLE_RPM, loopState.current.rpm) : Math.max(IDLE_RPM, Math.min(REDLINE_RPM, lockedRpm(d.speedMps, target)));
+        d.shiftT = 0;
+      }
+      publishDrive();
+    },
+    [publishDrive, showGearNotice]
+  );
+
+  const shiftUp = useCallback(() => {
+    const i = GEAR_ORDER.indexOf(gearRef.current);
+    if (i < GEAR_ORDER.length - 1) requestGear(GEAR_ORDER[i + 1]);
+  }, [requestGear]);
+
+  const shiftDown = useCallback(() => {
+    const i = GEAR_ORDER.indexOf(gearRef.current);
+    if (i > 0) requestGear(GEAR_ORDER[i - 1]);
+  }, [requestGear]);
+
   const handleResetAll = useCallback(() => {
     setParams(DEFAULT_ENGINE_PARAMS);
     setRpm(DEFAULT_RPM);
-  }, []);
+    requestGear('N');
+  }, [requestGear]);
 
-  // Animation loop: the crank turns at (rpm x 6 degrees per second) x the slow-motion factor
-  const loopState = useRef({ playing, rpm, animationFactor });
-  loopState.current = { playing, rpm, animationFactor };
+  // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      const k = e.key.toLowerCase();
+      if (k === 'e') shiftUp();
+      else if (k === 'q') shiftDown();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shiftUp, shiftDown]);
+
+  // Click / slider sounds, audio unlock on first gesture, background suspend
+  useEffect(() => soundEngine.install(), []);
+  useEffect(
+    () => () => {
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    },
+    []
+  );
+
+  // Animation loop: the crank turns at (engine rpm x 6 degrees per second) x the slow-motion factor
   useEffect(() => {
     let last = performance.now();
     let angle = 0;
     let frameId = 0;
+    let lastPublish = 0;
+    let lastAudio = 0;
     const tick = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const s = loopState.current;
+      const d = driveRef.current;
       if (s.playing) {
-        angle = (angle + s.rpm * 6 * s.animationFactor * dt) % 720;
+        stepDrivetrain(d, dt, gearRef.current, s.rpm, s.torqueNm);
+        angle = (angle + d.rpm * 6 * s.animationFactor * dt) % 720;
         setCrankAngle(angle);
+      }
+      if (now - lastPublish > 80) {
+        lastPublish = now;
+        publishDrive();
+      }
+      if (now - lastAudio > 33) {
+        lastAudio = now;
+        soundEngine.updateEngine({ rpm: d.rpm, heatPct: s.heatPct, load: d.load, running: s.playing });
       }
       frameId = requestAnimationFrame(tick);
     };
     // Stop ticking (and re-rendering React) while the page / Android app is in the background
     const handleVisibility = () => {
       cancelAnimationFrame(frameId);
-      if (!document.hidden) {
+      if (document.hidden) {
+        const s = loopState.current;
+        soundEngine.updateEngine({ rpm: driveRef.current.rpm, heatPct: s.heatPct, load: 0, running: false });
+      } else {
         last = performance.now();
         frameId = requestAnimationFrame(tick);
       }
@@ -79,8 +198,9 @@ export const App: React.FC = () => {
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       cancelAnimationFrame(frameId);
+      soundEngine.updateEngine({ rpm: driveRef.current.rpm, heatPct: loopState.current.heatPct, load: 0, running: false });
     };
-  }, []);
+  }, [publishDrive]);
 
   const telemetry = useMemo(() => computeAllCylindersTelemetry(crankAngle, params), [crankAngle, params]);
   const cylinder1 = telemetry.find((c) => c.id === 1);
@@ -112,8 +232,9 @@ export const App: React.FC = () => {
             Four-stroke V8 · {getTotalDisplacementL(params).toFixed(2)} L · Otto cycle
           </span>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="hidden xl:inline text-[11px] text-fg-faint">Physics 2 Performance Task · Group 6</span>
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <span className="hidden 2xl:inline text-[11px] text-fg-faint">Physics 2 Performance Task · Group 6</span>
+          <AudioControls />
           <button
             type="button"
             onClick={() => setAssistantOpen((v) => !v)}
@@ -176,19 +297,29 @@ export const App: React.FC = () => {
             explodeAmount={explodeAmount}
             onChangeExplodeAmount={setExplodeAmount}
             onResetAll={handleResetAll}
+            gearbox={{
+              gear,
+              engineRpm,
+              speedKmh: driveView.speedKmh,
+              shifting: driveView.shifting,
+              notice: gearNotice,
+              onShiftTo: requestGear,
+              onShiftUp: shiftUp,
+              onShiftDown: shiftDown,
+            }}
           />
 
           <aside
             aria-label="Results"
             className={`${tab === 'results' ? '' : 'hidden lg:block'} flex-1 min-h-0 overflow-y-auto bg-panel pb-[env(safe-area-inset-bottom)] lg:flex-none lg:h-full lg:w-72 xl:w-80 lg:shrink-0 lg:order-3 lg:border-l lg:border-line`}
           >
-            <ResultsPanel params={params} rpm={rpm} />
+            <ResultsPanel params={params} rpm={engineRpm} />
             <PVDiagram params={params} cylinder={cylinder1} />
           </aside>
         </div>
       </div>
 
-      <PhysicsAssistant open={assistantOpen} onClose={closeAssistant} params={params} rpm={rpm} />
+      <PhysicsAssistant open={assistantOpen} onClose={closeAssistant} params={params} rpm={engineRpm} />
     </div>
   );
 };

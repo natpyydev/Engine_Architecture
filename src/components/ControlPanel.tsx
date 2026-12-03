@@ -12,6 +12,7 @@ import {
 import { CYLINDER_MATERIAL_ORDER, CYLINDER_MATERIALS, getCylinderMaterial } from '../engine/cylinderMaterials';
 import { getCycleSummary } from '../engine/thermodynamics';
 import { ViewMode } from '../engine/types';
+import { GearboxSection, GearboxSectionProps } from './GearboxSection';
 
 export const RPM_RANGE = { min: 500, max: 7000, step: 100 } as const;
 export const ANIMATION_SPEEDS: { label: string; factor: number }[] = [
@@ -36,6 +37,8 @@ interface ControlPanelProps {
   explodeAmount: number;
   onChangeExplodeAmount: (amount: number) => void;
   onResetAll: () => void;
+  /** Transmission state + shift handlers */
+  gearbox: GearboxSectionProps;
 }
 
 type SliderTone = 'rose' | 'warm' | 'accent';
@@ -247,7 +250,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           {p.playing ? 'Pause animation' : 'Play animation'}
         </button>
         <Slider
-          label="Engine speed"
+          label={p.gearbox.gear === 'N' ? 'Engine speed' : 'Engine speed target (throttle)'}
           valueText={`${p.rpm.toFixed(0)} rpm`}
           min={RPM_RANGE.min}
           max={RPM_RANGE.max}
@@ -274,6 +277,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
           </p>
         </div>
       </Section>
+
+      <GearboxSection {...p.gearbox} />
 
       {/* Control 1 */}
       <Section
@@ -391,7 +396,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
         <button
           type="button"
           onClick={p.onResetAll}
-          disabled={isDefault && p.rpm === 3000}
+          disabled={isDefault && p.rpm === 3000 && p.gearbox.gear === 'N'}
           className="w-full flex items-center justify-center gap-2 min-h-[44px] rounded-lg border border-line-strong text-sm text-fg-soft hover:text-fg hover:bg-raised-hover disabled:opacity-50 disabled:hover:bg-transparent transition"
         >
           <RotateCcw className="w-4 h-4" aria-hidden="true" />

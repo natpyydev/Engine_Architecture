@@ -1,0 +1,866 @@
+/**
+ * Procedural sound for the Physics Engine Lab: zero audio files, zero dependencies.
+ * Everything is synthesised live with the Web Audio API, so it adds nothing to the APK / desktop
+ * installers and works 100 % offline.
+ *
+ *   1. V8 engine + gear sounds  firing frequency  f = RPM / 60 x 4   (8 cylinders, 4-stroke = 4 firings per rev)
+ *                               combustion / intake intensity follows Heat Input (Q_in)
+ *   2. Ambient lab BGM          slow synth pad + sparse bell notes, own toggle
+ *   3. UI SFX                   mechanical click on buttons / tabs / selects / toggles, throttled ratchet tick on sliders
+ *
+ * Three independent channels (engine, bgm, sfx), persisted in localStorage. The AudioContext is created and
+ * resumed on the first user gesture (iOS, Android WebView and Chrome autoplay policies) and suspended while the
+ * page / app is in the background.
+ */
+
+export type AudioChannel = 'engine' | 'bgm' | 'sfx';
+export interface AudioSettings {
+  engine: boolean;
+  bgm: boolean;
+  sfx: boolean;
+}
+
+/** What the simulation tells the engine voice every few frames. */
+export interface EngineVoiceState {
+  /** Actual engine speed, rpm */
+  rpm: number;
+  /** Heat input Q_in as % of baseline (100 = baseline) */
+  heatPct: number;
+  /** 0..1, how hard the engine is working (accelerating = high, lifting off = low) */
+  load: number;
+  /** false while the simulation is paused */
+  running: boolean;
+}
+
+const STORAGE_KEY = 'physics-engine-lab-audio';
+const DEFAULT_SETTINGS: AudioSettings = { engine: true, bgm: false, sfx: true };
+
+/** Max ratchet ticks per second while dragging a slider (keeps fast drags from clipping / lagging on Android). */
+const SLIDER_TICKS_PER_SEC = 27;
+const SLIDER_MIN_INTERVAL_MS = 1000 / SLIDER_TICKS_PER_SEC;
+const MAX_ENGINE_RPM = 7600;
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const midiToHz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+
+function loadSettings(): AudioSettings {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<AudioSettings>;
+      return {
+        engine: typeof p.engine === 'boolean' ? p.engine : DEFAULT_SETTINGS.engine,
+        bgm: typeof p.bgm === 'boolean' ? p.bgm : DEFAULT_SETTINGS.bgm,
+        sfx: typeof p.sfx === 'boolean' ? p.sfx : DEFAULT_SETTINGS.sfx,
+      };
+    }
+  } catch {
+    /* storage blocked or corrupt: use defaults */
+  }
+  return { ...DEFAULT_SETTINGS };
+}
+
+function saveSettings(s: AudioSettings): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+  } catch {
+    /* ignore */
+  }
+}
+
+type AudioCtxCtor = typeof AudioContext;
+function getAudioContextCtor(): AudioCtxCtor | null {
+  if (typeof window === 'undefined') return null;
+  return window.AudioContext || (window as unknown as { webkitAudioContext?: AudioCtxCtor }).webkitAudioContext || null;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+
+interface EngineGraph {
+  oscFire: OscillatorNode; // f
+  oscHalf: OscillatorNode; // f / 2  (cylinder-bank "lope")
+  oscRasp: OscillatorNode; // 2 f     (exhaust rasp)
+  oscLope: OscillatorNode; // once per crank rev, makes the crossplane firing slightly uneven
+  gFire: GainNode;
+  gHalf: GainNode;
+  gRasp: GainNode;
+  bodyLP: BiquadFilterNode;
+  raspBP: BiquadFilterNode;
+  noiseBP: BiquadFilterNode;
+  noiseGain: GainNode;
+  toneLP: BiquadFilterNode;
+  duck: GainNode; // gear-shift ignition cut / throttle blip
+  bus: GainNode; // on/off + overall level
+}
+
+interface BgmGraph {
+  bus: GainNode;
+  padOscs: OscillatorNode[];
+  padFilter: BiquadFilterNode;
+  lfo: OscillatorNode;
+  delay: DelayNode;
+  timer: number;
+  nextChordAt: number;
+  chordIndex: number;
+  nextBellAt: number;
+  nodes: AudioNode[];
+}
+
+// Slow A-minor-ish progression (MIDI notes), one chord every ~14 s
+const BGM_CHORDS: number[][] = [
+  [45, 57, 60, 64], // Am
+  [41, 57, 60, 64], // Fmaj7 (A C E over F)
+  [48, 55, 59, 64], // Cmaj7
+  [43, 55, 59, 62], // G
+];
+const BGM_BELL_SCALE = [69, 72, 74, 76, 79, 81]; // A minor pentatonic
+const BGM_CHORD_SECONDS = 14;
+
+class SoundEngine {
+  private settings: AudioSettings = typeof window === 'undefined' ? { ...DEFAULT_SETTINGS } : loadSettings();
+  private listeners = new Set<() => void>();
+
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private gearBus: GainNode | null = null;
+  private noiseBuf: AudioBuffer | null = null;
+
+  private engine: EngineGraph | null = null;
+  private engineConnected = false;
+  private engineFailed = false; // the graph could not be built on this device: stay silent instead of retrying every frame
+  private engineWanted = false; // simulation running (not paused)
+  private engineDisconnectTimer: number | null = null;
+  private lastPopAt = 0;
+
+  private bgm: BgmGraph | null = null;
+
+  private unlocked = false;
+  private gestureListenersOn = false;
+  private lastSliderTickAt = 0;
+  private uiInstalled = false;
+
+  /* ---------------------------------------------------------------- settings (React-friendly store) */
+
+  getSettings = (): AudioSettings => this.settings;
+
+  subscribe = (cb: () => void): (() => void) => {
+    this.listeners.add(cb);
+    return () => {
+      this.listeners.delete(cb);
+    };
+  };
+
+  setChannel(channel: AudioChannel, on: boolean): void {
+    if (this.settings[channel] === on) return;
+    this.settings = { ...this.settings, [channel]: on };
+    saveSettings(this.settings);
+    this.applySettings();
+    this.listeners.forEach((l) => l());
+  }
+
+  toggleChannel(channel: AudioChannel): void {
+    this.setChannel(channel, !this.settings[channel]);
+  }
+
+  /* ---------------------------------------------------------------- context lifecycle */
+
+  /** Installs the gesture unlock, page-visibility handling and the global click / slider sounds. Call once at startup. */
+  install(): () => void {
+    if (typeof window === 'undefined' || this.uiInstalled) return () => {};
+    this.uiInstalled = true;
+    this.addGestureListeners();
+    document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('pagehide', this.onPageHide);
+    document.addEventListener('click', this.onDocClick); // bubble phase: runs after React's handlers
+    document.addEventListener('change', this.onDocChange);
+    document.addEventListener('input', this.onDocInput);
+    return () => {
+      this.uiInstalled = false;
+      this.removeGestureListeners();
+      document.removeEventListener('visibilitychange', this.onVisibility);
+      window.removeEventListener('pagehide', this.onPageHide);
+      document.removeEventListener('click', this.onDocClick);
+      document.removeEventListener('change', this.onDocChange);
+      document.removeEventListener('input', this.onDocInput);
+    };
+  }
+
+  private addGestureListeners(): void {
+    if (this.gestureListenersOn) return;
+    this.gestureListenersOn = true;
+    const opts: AddEventListenerOptions = { capture: true, passive: true };
+    for (const ev of ['pointerdown', 'touchend', 'keydown', 'click']) window.addEventListener(ev, this.onGesture, opts);
+  }
+
+  private removeGestureListeners(): void {
+    if (!this.gestureListenersOn) return;
+    this.gestureListenersOn = false;
+    for (const ev of ['pointerdown', 'touchend', 'keydown', 'click']) window.removeEventListener(ev, this.onGesture, true);
+  }
+
+  private onGesture = (): void => {
+    this.unlock();
+  };
+
+  /** Create / resume the AudioContext. Must run inside a user gesture the first time. */
+  private unlock(): void {
+    if (!this.ensureContext()) return;
+    const ctx = this.ctx!;
+    if (ctx.state !== 'running') {
+      void ctx.resume().catch(() => {});
+    }
+    if (!this.unlocked) {
+      // Playing one silent sample is what actually unlocks iOS Safari
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = ctx.createBuffer(1, 1, 22050);
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch {
+        /* ignore */
+      }
+      this.unlocked = true;
+      this.applySettings();
+    }
+    if (ctx.state === 'running') this.removeGestureListeners();
+  }
+
+  private ensureContext(): boolean {
+    if (this.ctx) return true;
+    const Ctor = getAudioContextCtor();
+    if (!Ctor) return false;
+    try {
+      const ctx = new Ctor();
+      const master = ctx.createGain();
+      master.gain.value = 0.9;
+      const comp = ctx.createDynamicsCompressor(); // keeps layered sounds from clipping
+      comp.threshold.value = -14;
+      comp.knee.value = 18;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.2;
+      master.connect(comp);
+      comp.connect(ctx.destination);
+
+      const sfxBus = ctx.createGain();
+      sfxBus.gain.value = 0.6;
+      sfxBus.connect(master);
+      const gearBus = ctx.createGain();
+      gearBus.gain.value = 0.9;
+      gearBus.connect(master);
+
+      // Shared white-noise buffer (2 s) used by every noisy sound, so nothing allocates audio buffers while playing
+      const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const d = noise.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+
+      this.ctx = ctx;
+      this.master = master;
+      this.sfxBus = sfxBus;
+      this.gearBus = gearBus;
+      this.noiseBuf = noise;
+
+      // If the OS interrupts audio (phone call, iOS), ask for the next gesture to resume
+      ctx.onstatechange = () => {
+        if (ctx.state === 'running') {
+          this.removeGestureListeners();
+          this.applySettings();
+        } else if (!document.hidden) {
+          this.addGestureListeners();
+        }
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private onVisibility = (): void => {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (document.hidden) {
+      void ctx.suspend().catch(() => {});
+    } else if (this.unlocked) {
+      void ctx.resume().catch(() => {});
+      this.addGestureListeners(); // in case the OS needs a fresh gesture
+    }
+  };
+
+  private onPageHide = (): void => {
+    if (this.ctx) void this.ctx.suspend().catch(() => {});
+  };
+
+  private get ready(): boolean {
+    return !!this.ctx && this.unlocked && this.ctx.state === 'running';
+  }
+
+  /** Starts / stops BGM and engine voice according to the toggles. */
+  private applySettings(): void {
+    if (!this.ctx || !this.unlocked) return;
+    if (this.settings.bgm) this.startBgm();
+    else this.stopBgm();
+    this.refreshEngineBus();
+  }
+
+  /* ---------------------------------------------------------------- engine voice */
+
+  private buildEngine(): EngineGraph | null {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noiseBuf) return null;
+    const t = ctx.currentTime;
+
+    const wave = (() => {
+      // Muffled exhaust pulse: strong fundamental + decaying harmonics
+      const n = 12;
+      const real = new Float32Array(n);
+      const imag = new Float32Array(n);
+      const amps = [0, 1, 0.62, 0.38, 0.22, 0.12, 0.07, 0.04, 0.02, 0.01, 0.005, 0.002];
+      for (let i = 1; i < n; i++) imag[i] = amps[i];
+      return ctx.createPeriodicWave(real, imag);
+    })();
+
+    const oscFire = ctx.createOscillator();
+    oscFire.setPeriodicWave(wave);
+    const oscHalf = ctx.createOscillator();
+    oscHalf.type = 'triangle';
+    const oscRasp = ctx.createOscillator();
+    oscRasp.type = 'sawtooth';
+    const oscLope = ctx.createOscillator();
+    oscLope.type = 'sine';
+
+    const gFire = ctx.createGain();
+    gFire.gain.value = 0.5;
+    const gHalf = ctx.createGain();
+    gHalf.gain.value = 0.3;
+    const gRasp = ctx.createGain();
+    gRasp.gain.value = 0.05;
+
+    // Once-per-revolution amplitude wobble: the characteristic uneven V8 "burble"
+    const lopeDepth = ctx.createGain();
+    lopeDepth.gain.value = 0.16;
+    oscLope.connect(lopeDepth);
+    lopeDepth.connect(gFire.gain);
+
+    const bodyLP = ctx.createBiquadFilter();
+    bodyLP.type = 'lowpass';
+    bodyLP.Q.value = 0.9;
+    const raspBP = ctx.createBiquadFilter();
+    raspBP.type = 'bandpass';
+    raspBP.Q.value = 1.2;
+
+    oscFire.connect(gFire);
+    gFire.connect(bodyLP);
+    oscHalf.connect(gHalf);
+    gHalf.connect(bodyLP);
+    oscRasp.connect(raspBP);
+    raspBP.connect(gRasp);
+
+    // Combustion / intake noise (level follows heat input and load)
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuf;
+    noise.loop = true;
+    const noiseBP = ctx.createBiquadFilter();
+    noiseBP.type = 'bandpass';
+    noiseBP.Q.value = 0.7;
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.value = 0;
+    noise.connect(noiseBP);
+    noiseBP.connect(noiseGain);
+
+    // Soft saturation adds the growl, then an overall tone filter
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(512);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / (curve.length - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * 2.2);
+    }
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+    const toneLP = ctx.createBiquadFilter();
+    toneLP.type = 'lowpass';
+    toneLP.Q.value = 0.7;
+
+    bodyLP.connect(shaper);
+    gRasp.connect(shaper);
+    shaper.connect(toneLP);
+    noiseGain.connect(toneLP);
+
+    const duck = ctx.createGain();
+    duck.gain.value = 1;
+    const bus = ctx.createGain();
+    bus.gain.value = 0;
+    toneLP.connect(duck);
+    duck.connect(bus);
+    // bus is connected to master only while the engine is audible (saves CPU when paused / muted)
+
+    for (const o of [oscFire, oscHalf, oscRasp, oscLope]) o.start(t);
+    noise.start(t);
+
+    return { oscFire, oscHalf, oscRasp, oscLope, gFire, gHalf, gRasp, bodyLP, raspBP, noiseBP, noiseGain, toneLP, duck, bus };
+  }
+
+  /** Called from the animation loop (a few times per second is plenty). */
+  updateEngine(state: EngineVoiceState): void {
+    this.engineWanted = state.running;
+    if (!this.ready) return;
+    try {
+      this.applyEngineState(state);
+    } catch {
+      /* audio problems must never interrupt the simulation loop */
+    }
+  }
+
+  private applyEngineState(state: EngineVoiceState): void {
+    this.refreshEngineBus();
+    const e = this.engine;
+    const ctx = this.ctx;
+    if (!e || !ctx || !this.engineConnected) return;
+
+    const t = ctx.currentTime;
+    const rpm = clamp(state.rpm, 300, MAX_ENGINE_RPM);
+    const rpmN = clamp((rpm - 500) / 6500, 0, 1);
+    const load = clamp(state.load, 0, 1);
+    const heat = clamp(state.heatPct / 100, 0.2, 1.5);
+    const heatN = (heat - 0.2) / 1.3; // 0..1
+
+    // Firing frequency of a four-stroke V8: 4 firings per crank revolution
+    const f = (rpm / 60) * 4;
+    e.oscFire.frequency.setTargetAtTime(f, t, 0.025);
+    e.oscHalf.frequency.setTargetAtTime(f / 2, t, 0.025);
+    e.oscRasp.frequency.setTargetAtTime(f * 2, t, 0.025);
+    e.oscLope.frequency.setTargetAtTime(rpm / 60, t, 0.03);
+    e.raspBP.frequency.setTargetAtTime(clamp(f * 2.5, 200, 2400), t, 0.03);
+
+    // Hotter, harder-working engine = brighter and louder
+    const cutoff = (320 + 1400 * rpmN + 600 * load) * (0.75 + 0.5 * heatN);
+    e.bodyLP.frequency.setTargetAtTime(cutoff, t, 0.04);
+    e.toneLP.frequency.setTargetAtTime(cutoff * 1.8 + 500, t, 0.04);
+    e.gFire.gain.setTargetAtTime(0.42 + 0.14 * load, t, 0.03);
+    e.gHalf.gain.setTargetAtTime(0.26 + 0.1 * (1 - rpmN), t, 0.03);
+    e.gRasp.gain.setTargetAtTime(0.02 + 0.12 * load * (0.3 + 0.7 * rpmN) * (0.4 + 0.6 * heatN), t, 0.03);
+
+    // Combustion / intake intensity scales with heat input Q_in
+    e.noiseBP.frequency.setTargetAtTime(350 + 1500 * rpmN, t, 0.05);
+    e.noiseGain.gain.setTargetAtTime((0.015 + 0.16 * load * (0.35 + 0.65 * rpmN)) * (0.25 + 0.9 * heatN), t, 0.04);
+
+    const level = (0.2 + 0.3 * load + 0.12 * rpmN) * (0.55 + 0.6 * heatN);
+    e.bus.gain.setTargetAtTime(this.settings.engine && state.running ? level : 0, t, 0.05);
+
+    // Lift-off burble: a pop now and then while the engine is braking at higher rpm
+    if (load < 0.2 && rpm > 2600 && t - this.lastPopAt > 0.16 && Math.random() < 0.05) {
+      this.lastPopAt = t;
+      this.pop(0.18 + Math.random() * 0.12, 0);
+    }
+  }
+
+  /** Connects / mutes the engine bus depending on settings, pause state and context state. */
+  private refreshEngineBus(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.ready) return;
+    const audible = this.settings.engine && this.engineWanted;
+    if (audible) {
+      if (this.engineDisconnectTimer !== null) {
+        window.clearTimeout(this.engineDisconnectTimer);
+        this.engineDisconnectTimer = null;
+      }
+      if (!this.engine && !this.engineFailed) {
+        try {
+          this.engine = this.buildEngine();
+        } catch {
+          this.engineFailed = true;
+        }
+        if (!this.engine) this.engineFailed = true;
+      }
+      if (this.engine && !this.engineConnected) {
+        this.engine.bus.connect(this.master);
+        this.engineConnected = true;
+      }
+    } else if (this.engine && this.engineConnected) {
+      const t = ctx.currentTime;
+      this.engine.bus.gain.cancelScheduledValues(t);
+      this.engine.bus.gain.setTargetAtTime(0, t, 0.03);
+      if (this.engineDisconnectTimer === null) {
+        this.engineDisconnectTimer = window.setTimeout(() => {
+          this.engineDisconnectTimer = null;
+          if (this.engine && this.engineConnected && !(this.settings.engine && this.engineWanted)) {
+            try {
+              this.engine.bus.disconnect();
+            } catch {
+              /* ignore */
+            }
+            this.engineConnected = false;
+          }
+        }, 250);
+      }
+    }
+  }
+
+  /** Short dull exhaust pop / burble. */
+  private pop(volume: number, delay: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.gearBus || !this.noiseBuf) return;
+    const t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 140 + Math.random() * 180;
+    bp.Q.value = 1.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(volume, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.gearBus);
+    src.start(t, Math.random() * 1.5, 0.1);
+    src.onended = () => g.disconnect();
+  }
+
+  /**
+   * Gear change: mechanical clunk, plus exhaust blow-off burble on an up-shift (ignition cut)
+   * or a throttle blip on a down-shift. Controlled by the Engine & Gear toggle.
+   */
+  playShift(direction: 'up' | 'down'): void {
+    const ctx = this.ctx;
+    if (!this.ready || !ctx || !this.gearBus || !this.noiseBuf || !this.settings.engine || !this.engineWanted) return;
+    const t = ctx.currentTime;
+
+    // Clunk: low thump + metallic tick
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(120, t);
+    thump.frequency.exponentialRampToValueAtTime(45, t + 0.09);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.7, t);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    thump.connect(tg);
+    tg.connect(this.gearBus);
+    thump.start(t);
+    thump.stop(t + 0.14);
+    thump.onended = () => tg.disconnect();
+
+    const tick = ctx.createBufferSource();
+    tick.buffer = this.noiseBuf;
+    const tbp = ctx.createBiquadFilter();
+    tbp.type = 'bandpass';
+    tbp.frequency.value = 1900;
+    tbp.Q.value = 2.2;
+    const kg = ctx.createGain();
+    kg.gain.setValueAtTime(0.5, t + 0.02);
+    kg.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+    tick.connect(tbp);
+    tbp.connect(kg);
+    kg.connect(this.gearBus);
+    tick.start(t, Math.random() * 1.5, 0.12);
+    tick.onended = () => kg.disconnect();
+
+    const duck = this.engine?.duck;
+    if (direction === 'up') {
+      // Ignition cut: engine dips for a moment, exhaust burbles as it comes back
+      if (duck) {
+        duck.gain.cancelScheduledValues(t);
+        duck.gain.setValueAtTime(duck.gain.value, t);
+        duck.gain.linearRampToValueAtTime(0.25, t + 0.05);
+        duck.gain.setValueAtTime(0.25, t + 0.16);
+        duck.gain.linearRampToValueAtTime(1, t + 0.3);
+      }
+      const pops = 3 + Math.floor(Math.random() * 2);
+      for (let i = 0; i < pops; i++) this.pop(0.5 - i * 0.07, 0.07 + i * (0.045 + Math.random() * 0.05));
+    } else {
+      // Throttle blip on the way down
+      if (duck) {
+        duck.gain.cancelScheduledValues(t);
+        duck.gain.setValueAtTime(duck.gain.value, t);
+        duck.gain.linearRampToValueAtTime(1.45, t + 0.07);
+        duck.gain.linearRampToValueAtTime(1, t + 0.34);
+      }
+      this.pop(0.3, 0.1);
+    }
+  }
+
+  /* ---------------------------------------------------------------- ambient BGM */
+
+  private startBgm(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || this.bgm) {
+      if (this.bgm && ctx) {
+        this.bgm.bus.gain.cancelScheduledValues(ctx.currentTime);
+        this.bgm.bus.gain.setTargetAtTime(0.5, ctx.currentTime, 0.8);
+      }
+      return;
+    }
+    const t = ctx.currentTime;
+    const nodes: AudioNode[] = [];
+
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(0, t);
+    bus.gain.setTargetAtTime(0.5, t, 1.0); // gentle fade-in
+    bus.connect(this.master);
+    nodes.push(bus);
+
+    // Echo: gives the pad and bells space
+    const delay = ctx.createDelay(1.5);
+    delay.delayTime.value = 0.52;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.38;
+    const fbLP = ctx.createBiquadFilter();
+    fbLP.type = 'lowpass';
+    fbLP.frequency.value = 1500;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.45;
+    delay.connect(fbLP);
+    fbLP.connect(fb);
+    fb.connect(delay);
+    delay.connect(wet);
+    wet.connect(bus);
+    nodes.push(delay, fb, fbLP, wet);
+
+    // Pad: four detuned voices through a slowly breathing low-pass
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 650;
+    padFilter.Q.value = 0.6;
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.13;
+    padFilter.connect(padGain);
+    padGain.connect(bus);
+    padGain.connect(delay);
+    nodes.push(padFilter, padGain);
+
+    const types: OscillatorType[] = ['sine', 'triangle', 'sine', 'triangle'];
+    const padOscs = BGM_CHORDS[0].map((note, i) => {
+      const o = ctx.createOscillator();
+      o.type = types[i % types.length];
+      o.frequency.value = midiToHz(note);
+      o.detune.value = (i % 2 === 0 ? -1 : 1) * (4 + i * 2);
+      o.connect(padFilter);
+      o.start(t);
+      return o;
+    });
+
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.06;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.value = 260;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(padFilter.frequency);
+    lfo.start(t);
+    nodes.push(lfoDepth);
+
+    const graph: BgmGraph = {
+      bus,
+      padOscs,
+      padFilter,
+      lfo,
+      delay,
+      timer: 0,
+      nextChordAt: t + BGM_CHORD_SECONDS,
+      chordIndex: 0,
+      nextBellAt: t + 3,
+      nodes,
+    };
+    graph.timer = window.setInterval(() => this.bgmTick(), 400);
+    this.bgm = graph;
+  }
+
+  private bgmTick(): void {
+    const ctx = this.ctx;
+    const g = this.bgm;
+    if (!ctx || !g || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+
+    if (now >= g.nextChordAt) {
+      g.chordIndex = (g.chordIndex + 1) % BGM_CHORDS.length;
+      const chord = BGM_CHORDS[g.chordIndex];
+      g.padOscs.forEach((o, i) => o.frequency.setTargetAtTime(midiToHz(chord[i]), now, 1.6)); // slow glide
+      g.nextChordAt = now + BGM_CHORD_SECONDS;
+    }
+    if (now + 0.8 >= g.nextBellAt) {
+      this.bell(Math.max(now, g.nextBellAt), BGM_BELL_SCALE[Math.floor(Math.random() * BGM_BELL_SCALE.length)]);
+      g.nextBellAt += 2.4 + Math.random() * 3.6;
+    }
+  }
+
+  /** Soft sine "lab" bell with a long decay, sent into the echo. */
+  private bell(at: number, midi: number): void {
+    const ctx = this.ctx;
+    const g = this.bgm;
+    if (!ctx || !g) return;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = midiToHz(midi);
+    const o2 = ctx.createOscillator(); // faint overtone
+    o2.type = 'sine';
+    o2.frequency.value = midiToHz(midi) * 2.01;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.09, at + 0.015);
+    env.gain.exponentialRampToValueAtTime(0.0008, at + 3.2);
+    const env2 = ctx.createGain();
+    env2.gain.value = 0.25;
+    o.connect(env);
+    o2.connect(env2);
+    env2.connect(env);
+    env.connect(g.bus);
+    env.connect(g.delay);
+    o.start(at);
+    o2.start(at);
+    o.stop(at + 3.3);
+    o2.stop(at + 3.3);
+    o.onended = () => {
+      env.disconnect();
+      env2.disconnect();
+    };
+  }
+
+  private stopBgm(): void {
+    const g = this.bgm;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    this.bgm = null;
+    window.clearInterval(g.timer);
+    const t = ctx.currentTime;
+    g.bus.gain.cancelScheduledValues(t);
+    g.bus.gain.setTargetAtTime(0, t, 0.15);
+    window.setTimeout(() => {
+      for (const o of [...g.padOscs, g.lfo]) {
+        try {
+          o.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+      for (const n of g.nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 900);
+  }
+
+  /* ---------------------------------------------------------------- UI sound effects */
+
+  /** Crisp mechanical button click. */
+  playClick(): void {
+    const ctx = this.ctx;
+    if (!this.ready || !ctx || !this.sfxBus || !this.noiseBuf || !this.settings.sfx) return;
+    const t = ctx.currentTime;
+    const detune = 1 + (Math.random() - 0.5) * 0.06;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 2400;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.5, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.02);
+    src.connect(hp);
+    hp.connect(ng);
+    ng.connect(this.sfxBus);
+    src.start(t, Math.random() * 1.5, 0.03);
+
+    const o = ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(1700 * detune, t);
+    o.frequency.exponentialRampToValueAtTime(650 * detune, t + 0.035);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.3, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+    o.connect(og);
+    og.connect(this.sfxBus);
+    o.start(t);
+    o.stop(t + 0.06);
+
+    const th = ctx.createOscillator(); // the "thock" of the switch body
+    th.type = 'sine';
+    th.frequency.setValueAtTime(200 * detune, t);
+    th.frequency.exponentialRampToValueAtTime(90, t + 0.05);
+    const thg = ctx.createGain();
+    thg.gain.setValueAtTime(0.28, t);
+    thg.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    th.connect(thg);
+    thg.connect(this.sfxBus);
+    th.start(t);
+    th.stop(t + 0.08);
+    th.onended = () => {
+      ng.disconnect();
+      og.disconnect();
+      thg.disconnect();
+    };
+  }
+
+  /** Subtle rotary-ratchet tick for sliders, throttled to ~27 ticks per second. `fraction` (0..1) nudges the pitch. */
+  playSliderTick(fraction = 0.5): void {
+    if (!this.settings.sfx) return;
+    const now = performance.now();
+    if (now - this.lastSliderTickAt < SLIDER_MIN_INTERVAL_MS) return;
+    const ctx = this.ctx;
+    if (!this.ready || !ctx || !this.sfxBus || !this.noiseBuf) return;
+    this.lastSliderTickAt = now;
+    const t = ctx.currentTime;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 3000 + clamp(fraction, 0, 1) * 1800;
+    bp.Q.value = 2;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.3, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.012);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.sfxBus);
+    src.start(t, Math.random() * 1.5, 0.02);
+
+    const o = ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.value = 1500 + clamp(fraction, 0, 1) * 1300; // pitch rises as the slider goes up
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.13, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.018);
+    o.connect(og);
+    og.connect(this.sfxBus);
+    o.start(t);
+    o.stop(t + 0.025);
+    o.onended = () => {
+      ng.disconnect();
+      og.disconnect();
+    };
+  }
+
+  /* ---------------------------------------------------------------- global event delegation */
+
+  private static CLICKABLE = 'button, [role="button"], [role="tab"], summary, input[type="checkbox"], input[type="radio"]';
+
+  private onDocClick = (e: MouseEvent): void => {
+    if (!this.settings.sfx) return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const el = target.closest(SoundEngine.CLICKABLE);
+    if (!el) return;
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return;
+    if (el.closest('[data-sfx="none"]')) return; // elements that make their own sound (gear shifts)
+    this.playClick();
+  };
+
+  private onDocChange = (e: Event): void => {
+    const t = e.target;
+    if (t instanceof HTMLSelectElement && !t.closest('[data-sfx="none"]')) this.playClick(); // material / voice pickers
+  };
+
+  private onDocInput = (e: Event): void => {
+    const t = e.target;
+    if (!(t instanceof HTMLInputElement) || t.type !== 'range') return;
+    const min = parseFloat(t.min || '0');
+    const max = parseFloat(t.max || '100');
+    const v = parseFloat(t.value);
+    this.playSliderTick(max > min ? (v - min) / (max - min) : 0.5);
+  };
+}
+
+export const soundEngine = new SoundEngine();

@@ -64,22 +64,127 @@ export function takeSentences(text: string, final: boolean): { sentences: string
   return { sentences, consumed: start };
 }
 
-function pickVoice(): SpeechSynthesisVoice | undefined {
+/* ------------------------------------------------------------------------------------------------
+ * Voice selection
+ * The default system voice is often a low-quality, muffled one, so English voices are ranked and the clearest
+ * one is used unless the user picked another in the tutor's voice dropdown (saved in localStorage).
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Natural speech settings: very slightly brisk, neutral pitch. */
+export const SPEECH_RATE = 1.02;
+export const SPEECH_PITCH = 1.0;
+
+const VOICE_STORAGE_KEY = 'physics-engine-lab-tts-voice';
+
+/** Name fragments of clearer voices, best first (matched case-insensitively). */
+const PREFERRED_VOICE_KEYWORDS = ['natural', 'neural', 'google', 'enhanced', 'premium', 'aria', 'jenny', 'guy', 'samantha', 'daniel'];
+/** Robotic / novelty voices that should never win automatically. */
+const POOR_VOICE_PATTERN = /espeak|compact|\b(albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|junior|organ|princess|ralph|superstar|trinoids|whisper|wobble|zarvox|fred)\b/i;
+
+function isEnglish(v: SpeechSynthesisVoice): boolean {
+  return /^en([-_]|$)/i.test(v.lang);
+}
+
+/** Higher = clearer. Keyword tier first, then language, then voices stored on the device. */
+export function scoreVoice(v: SpeechSynthesisVoice): number {
+  const name = v.name.toLowerCase();
+  const kw = PREFERRED_VOICE_KEYWORDS.findIndex((k) => name.includes(k));
+  let score = kw >= 0 ? 1000 - kw * 50 : 0;
+  const lang = v.lang.replace('_', '-').toLowerCase();
+  if (lang === 'en-us') score += 20;
+  else if (lang === 'en-gb') score += 15;
+  else if (isEnglish(v)) score += 5;
+  if (v.localService) score += 8; // generic fallback: on-device voices work offline
+  if (POOR_VOICE_PATTERN.test(v.name)) score -= 500;
+  return score;
+}
+
+/** English voices installed on this device, de-duplicated and sorted best first. */
+export function getEnglishVoices(): SpeechSynthesisVoice[] {
   try {
-    const voices = window.speechSynthesis.getVoices();
-    if (!voices.length) return undefined; // let the system choose its default voice
-    const lang = (navigator.language || 'en-US').toLowerCase();
-    const base = lang.split('-')[0];
-    // Prefer voices stored on the device, so speech works without internet
-    const local = voices.filter((v) => v.localService);
-    return (
-      local.find((v) => v.lang.toLowerCase() === lang) ??
-      local.find((v) => v.lang.toLowerCase().startsWith(base)) ??
-      voices.find((v) => v.default && v.localService) ??
-      undefined
-    );
+    if (!isSpeechSupported()) return [];
+    const seen = new Set<string>();
+    return window.speechSynthesis
+      .getVoices()
+      .filter((v) => isEnglish(v) && !seen.has(v.name) && !!seen.add(v.name))
+      .sort((a, b) => scoreVoice(b) - scoreVoice(a) || a.name.localeCompare(b.name));
   } catch {
-    return undefined;
+    return [];
+  }
+}
+
+export function getSavedVoiceName(): string | null {
+  try {
+    return window.localStorage.getItem(VOICE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveVoiceName(name: string): void {
+  try {
+    window.localStorage.setItem(VOICE_STORAGE_KEY, name);
+  } catch {
+    /* storage blocked: the choice just will not persist */
+  }
+}
+
+/** The voice that will actually be used: the saved one if still installed, otherwise the best-ranked English voice. */
+export function resolveVoice(): SpeechSynthesisVoice | undefined {
+  const voices = getEnglishVoices();
+  const saved = getSavedVoiceName();
+  return (saved ? voices.find((v) => v.name === saved) : undefined) ?? voices[0];
+}
+
+/**
+ * Calls `cb` now and again whenever the voice list changes. Chrome, Android and Windows load voices
+ * asynchronously (getVoices() is empty at first and 'voiceschanged' fires later), so this also polls briefly
+ * for engines that never fire the event.
+ */
+export function subscribeToVoices(cb: (voices: SpeechSynthesisVoice[]) => void): () => void {
+  if (!isSpeechSupported()) {
+    cb([]);
+    return () => {};
+  }
+  const synth = window.speechSynthesis;
+  const emit = () => cb(getEnglishVoices());
+  emit();
+  synth.addEventListener?.('voiceschanged', emit);
+  let tries = 0;
+  const poll = window.setInterval(() => {
+    tries++;
+    if (getEnglishVoices().length > 0 || tries >= 12) window.clearInterval(poll);
+    emit();
+  }, 250);
+  return () => {
+    window.clearInterval(poll);
+    synth.removeEventListener?.('voiceschanged', emit);
+  };
+}
+
+function applyVoice(u: SpeechSynthesisUtterance, voice: SpeechSynthesisVoice | undefined): void {
+  if (voice) {
+    u.voice = voice;
+    u.lang = voice.lang;
+  } else {
+    u.lang = 'en-US';
+  }
+  u.rate = SPEECH_RATE;
+  u.pitch = SPEECH_PITCH;
+  u.volume = 1;
+}
+
+/** Plays a short phrase with the named voice (used right after the user picks a voice). */
+export function previewVoice(voiceName: string, phrase = 'Voice updated.'): void {
+  if (!isSpeechSupported()) return;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(phrase);
+    applyVoice(u, getEnglishVoices().find((v) => v.name === voiceName) ?? resolveVoice());
+    synth.speak(u);
+  } catch {
+    /* ignore */
   }
 }
 
@@ -145,13 +250,7 @@ export class Speaker {
     if (!/[\p{L}\p{N}]/u.test(clean)) return;
     try {
       const u = new SpeechSynthesisUtterance(clean);
-      const v = pickVoice();
-      if (v) {
-        u.voice = v;
-        u.lang = v.lang;
-      } else {
-        u.lang = navigator.language || 'en-US';
-      }
+      applyVoice(u, resolveVoice());
       const token = this.token;
       this.pending++;
       const done = () => {
