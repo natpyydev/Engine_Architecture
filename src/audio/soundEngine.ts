@@ -7,6 +7,7 @@
  *                               combustion / intake intensity follows Heat Input (Q_in)
  *   2. Ambient lab BGM          slow synth pad + sparse bell notes, own toggle
  *      Red Room BGM             (Red Room theme) slow sub-bass + velvety dark R&B / synthwave chords, reverb + tape delay
+ *      Deep Space BGM           (Night / Dark theme) ethereal space-ambient pad: slow cosmic swells, shimmering high harmonics
  *   3. UI SFX                   mechanical click on buttons / tabs / selects / toggles, throttled ratchet tick on sliders
  *
  * Three independent channels (engine, bgm, sfx), persisted in localStorage. The AudioContext is created and
@@ -31,6 +32,8 @@ export interface EngineVoiceState {
   load: number;
   /** false while the simulation is paused */
   running: boolean;
+  /** Slow-motion time scale (1 = real time, 0.5, 0.25 ...): engine pitch glides down with it, combustion pops are muted */
+  timeScale?: number;
 }
 
 const STORAGE_KEY = 'physics-engine-lab-audio';
@@ -133,6 +136,31 @@ const RED_BPM = 64;
 const RED_BEAT = 60 / RED_BPM;
 const RED_CHORD_BEATS = 8;
 
+/* Deep Space: ethereal modal pad in D, one chord every ~18 s (Dm9, Bbmaj7#11, Gm9, Asus4add9), 5 voices each */
+const SPACE_CHORDS: number[][] = [
+  [38, 45, 52, 57, 65],
+  [34, 46, 53, 57, 64],
+  [43, 50, 53, 58, 62],
+  [33, 45, 52, 59, 62],
+];
+const SPACE_STAR_SCALE = [86, 88, 89, 91, 93, 84]; // D minor pentatonic, very high register
+const SPACE_CHORD_SECONDS = 18;
+
+interface SpaceBgmGraph {
+  bus: GainNode;
+  reverb: ConvolverNode;
+  voices: OscillatorNode[]; // two detuned oscillators per chord note
+  shimmer: OscillatorNode[]; // high harmonics that breathe in and out
+  drone: OscillatorNode[];
+  lfos: OscillatorNode[];
+  air: AudioBufferSourceNode;
+  timer: number;
+  nextChordAt: number;
+  chordIndex: number;
+  nextStarAt: number;
+  nodes: AudioNode[];
+}
+
 interface RedBgmGraph {
   bus: GainNode;
   padFilter: BiquadFilterNode;
@@ -168,6 +196,10 @@ class SoundEngine {
   private bgm: BgmGraph | null = null;
   private redBgm: RedBgmGraph | null = null;
   private redRoom = false;
+  private spaceMode = false;
+  private spaceBgm: SpaceBgmGraph | null = null;
+  private timeScale = 1; // slow-motion target (pops are muted below 1)
+  private tsSmooth = 1; // smoothed copy that drives pitch so speed changes glide
 
   private unlocked = false;
   private gestureListenersOn = false;
@@ -197,10 +229,40 @@ class SoundEngine {
   setRedRoom(on: boolean): void {
     if (this.redRoom === on) return;
     this.redRoom = on;
-    if (this.settings.bgm && this.ctx && this.unlocked) {
-      this.stopBgm();
-      this.startBgm();
-    }
+    this.refreshBgmTheme();
+  }
+
+  /** Deep Space (Night / Dark theme) on / off: swaps the lab pad for the space-ambient pad. */
+  setSpaceMode(on: boolean): void {
+    if (this.spaceMode === on) return;
+    this.spaceMode = on;
+    this.refreshBgmTheme();
+  }
+
+  /** Picks the BGM that belongs to the UI theme in one step (no double restart when switching themes). */
+  setAmbience(theme: 'dark' | 'light' | 'red'): void {
+    const red = theme === 'red';
+    const space = theme === 'dark';
+    if (this.redRoom === red && this.spaceMode === space) return;
+    this.redRoom = red;
+    this.spaceMode = space;
+    this.refreshBgmTheme();
+  }
+
+  private wantedBgm(): 'red' | 'space' | 'lab' {
+    return this.redRoom ? 'red' : this.spaceMode ? 'space' : 'lab';
+  }
+
+  private runningBgm(): 'red' | 'space' | 'lab' | null {
+    return this.redBgm ? 'red' : this.spaceBgm ? 'space' : this.bgm ? 'lab' : null;
+  }
+
+  /** Restarts the music only if the running track is not the one the current theme wants. */
+  private refreshBgmTheme(): void {
+    if (!this.settings.bgm || !this.ctx || !this.unlocked) return;
+    if (this.runningBgm() === this.wantedBgm()) return;
+    this.stopBgm();
+    this.startBgm();
   }
 
   toggleChannel(channel: AudioChannel): void {
@@ -462,6 +524,11 @@ class SoundEngine {
     if (!e || !ctx || !this.engineConnected) return;
 
     const t = ctx.currentTime;
+    // Slow-motion: pitch follows a smoothed time scale (~0.25 s glide), pops are muted while it is below 1
+    this.timeScale = clamp(state.timeScale ?? 1, 0.1, 1);
+    this.tsSmooth += (this.timeScale - this.tsSmooth) * 0.12;
+    if (Math.abs(this.timeScale - this.tsSmooth) < 0.002) this.tsSmooth = this.timeScale;
+    const ts = this.tsSmooth;
     const rpm = clamp(state.rpm, 300, MAX_ENGINE_RPM);
     const rpmN = clamp((rpm - 500) / 6500, 0, 1);
     const load = clamp(state.load, 0, 1);
@@ -469,15 +536,15 @@ class SoundEngine {
     const heatN = (heat - 0.2) / 1.3; // 0..1
 
     // Firing frequency of a four-stroke V8: 4 firings per crank revolution
-    const f = (rpm / 60) * 4;
+    const f = (rpm / 60) * 4 * ts;
     e.oscFire.frequency.setTargetAtTime(f, t, 0.025);
     e.oscHalf.frequency.setTargetAtTime(f / 2, t, 0.025);
     e.oscRasp.frequency.setTargetAtTime(f * 2, t, 0.025);
-    e.oscLope.frequency.setTargetAtTime(rpm / 60, t, 0.03);
+    e.oscLope.frequency.setTargetAtTime((rpm / 60) * ts, t, 0.03);
     e.raspBP.frequency.setTargetAtTime(clamp(f * 2.5, 200, 2400), t, 0.03);
 
     // Hotter, harder-working engine = brighter and louder
-    const cutoff = (320 + 1400 * rpmN + 600 * load) * (0.75 + 0.5 * heatN);
+    const cutoff = (320 + 1400 * rpmN + 600 * load) * (0.75 + 0.5 * heatN) * (0.55 + 0.45 * ts); // slow-mo sounds darker
     e.bodyLP.frequency.setTargetAtTime(cutoff, t, 0.04);
     e.toneLP.frequency.setTargetAtTime(cutoff * 1.8 + 500, t, 0.04);
     e.gFire.gain.setTargetAtTime(0.42 + 0.14 * load, t, 0.03);
@@ -485,10 +552,10 @@ class SoundEngine {
     e.gRasp.gain.setTargetAtTime(0.02 + 0.12 * load * (0.3 + 0.7 * rpmN) * (0.4 + 0.6 * heatN), t, 0.03);
 
     // Combustion / intake intensity scales with heat input Q_in
-    e.noiseBP.frequency.setTargetAtTime(350 + 1500 * rpmN, t, 0.05);
+    e.noiseBP.frequency.setTargetAtTime((350 + 1500 * rpmN) * (0.6 + 0.4 * ts), t, 0.05);
     e.noiseGain.gain.setTargetAtTime((0.015 + 0.16 * load * (0.35 + 0.65 * rpmN)) * (0.25 + 0.9 * heatN), t, 0.04);
 
-    const level = (0.2 + 0.3 * load + 0.12 * rpmN) * (0.55 + 0.6 * heatN);
+    const level = (0.2 + 0.3 * load + 0.12 * rpmN) * (0.55 + 0.6 * heatN) * (0.7 + 0.3 * ts);
     e.bus.gain.setTargetAtTime(this.settings.engine && state.running ? level : 0, t, 0.05);
 
     // Lift-off burble: a pop now and then while the engine is braking at higher rpm
@@ -542,6 +609,7 @@ class SoundEngine {
 
   /** Short dull exhaust pop / burble. */
   private pop(volume: number, delay: number): void {
+    if (this.timeScale < 0.999) return; // slow-motion: no combustion pops
     const ctx = this.ctx;
     if (!ctx || !this.gearBus || !this.noiseBuf) return;
     const t = ctx.currentTime + delay;
@@ -626,13 +694,12 @@ class SoundEngine {
   /* ---------------------------------------------------------------- ambient BGM */
 
   private startBgm(): void {
-    if (this.redRoom) {
-      if (this.bgm) this.stopBgm();
-      this.startRedBgm();
-      return;
-    }
-    if (this.redBgm) this.stopBgm();
-    this.startLabBgm();
+    const want = this.wantedBgm();
+    const running = this.runningBgm();
+    if (running && running !== want) this.stopBgm();
+    if (want === 'red') this.startRedBgm();
+    else if (want === 'space') this.startSpaceBgm();
+    else this.startLabBgm();
   }
 
   private startLabBgm(): void {
@@ -766,6 +833,264 @@ class SoundEngine {
       env.disconnect();
       env2.disconnect();
     };
+  }
+
+  /* ---------------------------------------------------------------- Deep Space BGM */
+
+  private startSpaceBgm(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noiseBuf) return;
+    if (this.spaceBgm) {
+      this.spaceBgm.bus.gain.cancelScheduledValues(ctx.currentTime);
+      this.spaceBgm.bus.gain.setTargetAtTime(0.5, ctx.currentTime, 0.8);
+      return;
+    }
+    const t = ctx.currentTime;
+    const nodes: AudioNode[] = [];
+    const lfos: OscillatorNode[] = [];
+    const chord = SPACE_CHORDS[0];
+
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(0, t);
+    bus.gain.setTargetAtTime(0.5, t, 2.2); // very slow fade-in
+    bus.connect(this.master);
+    nodes.push(bus);
+
+    // Long, dark cathedral-of-space reverb (procedural impulse, no audio file)
+    const reverb = ctx.createConvolver();
+    reverb.buffer = this.makeImpulse(ctx, 5.5, 2.1);
+    const reverbWet = ctx.createGain();
+    reverbWet.gain.value = 0.7;
+    reverb.connect(reverbWet);
+    reverbWet.connect(bus);
+    nodes.push(reverb, reverbWet);
+
+    // Slow swell: the whole pad breathes in and out over ~22 s
+    const swell = ctx.createGain();
+    swell.gain.value = 0.62;
+    swell.connect(bus);
+    swell.connect(reverb);
+    const swellLfo = ctx.createOscillator();
+    swellLfo.frequency.value = 0.045;
+    const swellDepth = ctx.createGain();
+    swellDepth.gain.value = 0.34;
+    swellLfo.connect(swellDepth);
+    swellDepth.connect(swell.gain);
+    swellLfo.start(t);
+    lfos.push(swellLfo);
+    nodes.push(swell, swellDepth);
+
+    // Pad: five chord notes, two detuned voices each, through a slowly opening low-pass
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 560;
+    padFilter.Q.value = 0.5;
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.085;
+    padFilter.connect(padGain);
+    padGain.connect(swell);
+    const filterLfo = ctx.createOscillator();
+    filterLfo.frequency.value = 0.031;
+    const filterDepth = ctx.createGain();
+    filterDepth.gain.value = 300;
+    filterLfo.connect(filterDepth);
+    filterDepth.connect(padFilter.frequency);
+    filterLfo.start(t);
+    lfos.push(filterLfo);
+    nodes.push(padFilter, padGain, filterDepth);
+
+    const voices: OscillatorNode[] = [];
+    chord.forEach((note, i) => {
+      for (let k = 0; k < 2; k++) {
+        const o = ctx.createOscillator();
+        o.type = k === 0 ? 'sine' : 'triangle';
+        o.frequency.value = midiToHz(note);
+        o.detune.value = (k === 0 ? -1 : 1) * (5 + i * 1.5);
+        o.connect(padFilter);
+        o.start(t);
+        voices.push(o);
+      }
+    });
+
+    // Deep drone: root and the octave below it
+    const droneGain = ctx.createGain();
+    droneGain.gain.value = 0.17;
+    const droneLP = ctx.createBiquadFilter();
+    droneLP.type = 'lowpass';
+    droneLP.frequency.value = 180;
+    droneLP.connect(droneGain);
+    droneGain.connect(swell);
+    nodes.push(droneLP, droneGain);
+    const drone = [chord[0] - 12, chord[0]].map((note) => {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = midiToHz(note);
+      o.connect(droneLP);
+      o.start(t);
+      return o;
+    });
+
+    // Shimmer: chord tones two octaves up, each fading in and out on its own slow tremolo
+    const shimmerBus = ctx.createGain();
+    shimmerBus.gain.value = 1;
+    shimmerBus.connect(bus);
+    shimmerBus.connect(reverb);
+    nodes.push(shimmerBus);
+    const shimmerRates = [0.11, 0.073, 0.137];
+    const shimmer = [2, 3, 4].map((ci, i) => {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = midiToHz(chord[ci] + 24);
+      const g = ctx.createGain();
+      g.gain.value = 0.012;
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = shimmerRates[i];
+      const depth = ctx.createGain();
+      depth.gain.value = 0.011;
+      lfo.connect(depth);
+      depth.connect(g.gain);
+      o.connect(g);
+      g.connect(shimmerBus);
+      o.start(t);
+      lfo.start(t);
+      lfos.push(lfo);
+      nodes.push(g, depth);
+      return o;
+    });
+
+    // Solar wind: very quiet band-passed noise drifting up and down
+    const air = ctx.createBufferSource();
+    air.buffer = this.noiseBuf;
+    air.loop = true;
+    const airBP = ctx.createBiquadFilter();
+    airBP.type = 'bandpass';
+    airBP.frequency.value = 700;
+    airBP.Q.value = 0.9;
+    const airGain = ctx.createGain();
+    airGain.gain.value = 0.03;
+    air.connect(airBP);
+    airBP.connect(airGain);
+    airGain.connect(swell);
+    const airLfo = ctx.createOscillator();
+    airLfo.frequency.value = 0.027;
+    const airDepth = ctx.createGain();
+    airDepth.gain.value = 450;
+    airLfo.connect(airDepth);
+    airDepth.connect(airBP.frequency);
+    air.start(t);
+    airLfo.start(t);
+    lfos.push(airLfo);
+    nodes.push(airBP, airGain, airDepth);
+
+    const graph: SpaceBgmGraph = {
+      bus,
+      reverb,
+      voices,
+      shimmer,
+      drone,
+      lfos,
+      air,
+      timer: 0,
+      nextChordAt: t + SPACE_CHORD_SECONDS,
+      chordIndex: 0,
+      nextStarAt: t + 4,
+      nodes,
+    };
+    graph.timer = window.setInterval(() => this.spaceBgmTick(), 500);
+    this.spaceBgm = graph;
+  }
+
+  private spaceBgmTick(): void {
+    const ctx = this.ctx;
+    const g = this.spaceBgm;
+    if (!ctx || !g || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+
+    if (now >= g.nextChordAt) {
+      g.chordIndex = (g.chordIndex + 1) % SPACE_CHORDS.length;
+      const chord = SPACE_CHORDS[g.chordIndex];
+      g.voices.forEach((o, i) => o.frequency.setTargetAtTime(midiToHz(chord[i >> 1]), now, 3.5)); // slow glide between chords
+      g.drone[0].frequency.setTargetAtTime(midiToHz(chord[0] - 12), now, 3.5);
+      g.drone[1].frequency.setTargetAtTime(midiToHz(chord[0]), now, 3.5);
+      g.shimmer.forEach((o, i) => o.frequency.setTargetAtTime(midiToHz(chord[i + 2] + 24), now, 4.5));
+      g.nextChordAt = now + SPACE_CHORD_SECONDS;
+    }
+    if (now + 0.8 >= g.nextStarAt) {
+      this.starNote(Math.max(now, g.nextStarAt), SPACE_STAR_SCALE[Math.floor(Math.random() * SPACE_STAR_SCALE.length)]);
+      g.nextStarAt += 3.2 + Math.random() * 5;
+    }
+  }
+
+  /** Sparse, glassy "starlight" note: slow bloom, long decay, random stereo position, drowned in reverb. */
+  private starNote(at: number, midi: number): void {
+    const ctx = this.ctx;
+    const g = this.spaceBgm;
+    if (!ctx || !g) return;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = midiToHz(midi);
+    const o2 = ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.value = midiToHz(midi) * 1.5; // airy fifth overtone
+    const env2 = ctx.createGain();
+    env2.gain.value = 0.18;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.035, at + 1.3);
+    env.gain.exponentialRampToValueAtTime(0.0006, at + 7);
+    o.connect(env);
+    o2.connect(env2);
+    env2.connect(env);
+    let tail: AudioNode = env;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = Math.random() * 1.6 - 0.8;
+      env.connect(pan);
+      tail = pan;
+    }
+    tail.connect(g.bus);
+    tail.connect(g.reverb);
+    o.start(at);
+    o2.start(at);
+    o.stop(at + 7.2);
+    o2.stop(at + 7.2);
+    o.onended = () => {
+      env.disconnect();
+      env2.disconnect();
+      if (tail !== env) tail.disconnect();
+    };
+  }
+
+  private stopSpaceBgm(): void {
+    const g = this.spaceBgm;
+    const ctx = this.ctx;
+    if (!g || !ctx) return;
+    this.spaceBgm = null;
+    window.clearInterval(g.timer);
+    const t = ctx.currentTime;
+    g.bus.gain.cancelScheduledValues(t);
+    g.bus.gain.setTargetAtTime(0, t, 0.3);
+    window.setTimeout(() => {
+      for (const o of [...g.voices, ...g.shimmer, ...g.drone, ...g.lfos]) {
+        try {
+          o.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+      try {
+        g.air.stop();
+      } catch {
+        /* already stopped */
+      }
+      for (const n of g.nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 1800);
   }
 
   /* ---------------------------------------------------------------- Red Room BGM */
@@ -1022,6 +1347,7 @@ class SoundEngine {
 
   private stopBgm(): void {
     this.stopRedBgm();
+    this.stopSpaceBgm();
     const g = this.bgm;
     const ctx = this.ctx;
     if (!g || !ctx) return;

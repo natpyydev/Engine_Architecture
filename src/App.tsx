@@ -38,6 +38,13 @@ import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, C
 
 const DEFAULT_RPM = 3000;
 
+/** Presentation slow-motion: scales the crank animation (and the engine pitch) so each stroke can be inspected. */
+const TIME_SCALES: { value: number; label: string }[] = [
+  { value: 0.25, label: '0.25x' },
+  { value: 0.5, label: '0.5x' },
+  { value: 1, label: '1x' },
+];
+
 type MobileTab = 'controls' | 'gearbox' | 'results';
 
 /** Start paused for people who asked their OS to reduce motion. */
@@ -52,6 +59,7 @@ export const App: React.FC = () => {
   // Animation and view
   const [playing, setPlaying] = useState<boolean>(() => !prefersReducedMotion());
   const [animationFactor, setAnimationFactor] = useState<number>(ANIMATION_SPEEDS[1].factor);
+  const [timeScale, setTimeScale] = useState<number>(1);
   const [viewMode, setViewMode] = useState<ViewMode>('cutaway');
   const [explodeAmount, setExplodeAmount] = useState<number>(0.7);
   const [tab, setTab] = useState<MobileTab>('controls'); // phones: one panel at a time in the bottom sheet
@@ -61,7 +69,7 @@ export const App: React.FC = () => {
   const [zen, setZen] = useState<boolean>(false); // desktop Presentation / Zen HUD mode
   const { theme } = useTheme();
   useEffect(() => {
-    soundEngine.setRedRoom(theme === 'red'); // Red Room theme -> dark synth BGM
+    soundEngine.setAmbience(theme); // Red Room -> dark synth BGM, Night/Dark -> Deep Space ambient pad
   }, [theme]);
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
@@ -99,11 +107,12 @@ export const App: React.FC = () => {
     noticeTimer.current = window.setTimeout(() => setGearNotice(null), 2200);
   }, []);
 
-  const loopState = useRef({ playing, rpm, animationFactor, heatPct: params.heatInputPct, torqueNm: 0 });
+  const loopState = useRef({ playing, rpm, animationFactor, timeScale, heatPct: params.heatInputPct, torqueNm: 0 });
   loopState.current = {
     playing,
     rpm,
     animationFactor,
+    timeScale,
     heatPct: params.heatInputPct,
     torqueNm: estimateTorqueNm(getTotalDisplacementL(params), params.heatInputPct),
   };
@@ -173,7 +182,7 @@ export const App: React.FC = () => {
     []
   );
 
-  // Animation loop: the crank turns at (engine rpm x 6 degrees per second) x the slow-motion factor
+  // Animation loop: the crank turns at (engine rpm x 6 degrees per second) x the slow-motion factor x the time scale
   useEffect(() => {
     let last = performance.now();
     let angle = 0;
@@ -187,7 +196,7 @@ export const App: React.FC = () => {
       const d = driveRef.current;
       if (s.playing) {
         stepDrivetrain(d, dt, gearRef.current, s.rpm, s.torqueNm);
-        angle = (angle + d.rpm * 6 * s.animationFactor * dt) % 720;
+        angle = (angle + d.rpm * 6 * s.animationFactor * s.timeScale * dt) % 720;
         setCrankAngle(angle);
       }
       if (now - lastPublish > 80) {
@@ -196,7 +205,7 @@ export const App: React.FC = () => {
       }
       if (now - lastAudio > 33) {
         lastAudio = now;
-        soundEngine.updateEngine({ rpm: d.rpm, heatPct: s.heatPct, load: d.load, running: s.playing });
+        soundEngine.updateEngine({ rpm: d.rpm, heatPct: s.heatPct, load: d.load, running: s.playing, timeScale: s.timeScale });
       }
       frameId = requestAnimationFrame(tick);
     };
@@ -381,15 +390,37 @@ export const App: React.FC = () => {
             theme={theme}
           />
           {theme === 'red' && <div aria-hidden="true" className="red-vignette absolute inset-0 z-[2] pointer-events-none" />}
-          <button
-            type="button"
-            onClick={togglePlaying}
-            aria-label={playing ? 'Pause animation' : 'Play animation'}
-            title={playing ? 'Pause animation' : 'Play animation'}
-            className="absolute top-3 right-3 z-10 inline-flex items-center justify-center w-11 h-11 rounded-full border border-line-strong bg-panel/90 text-fg hover:bg-raised-hover shadow-lg backdrop-blur transition"
-          >
-            {playing ? <Pause className="w-5 h-5" aria-hidden="true" /> : <Play className="w-5 h-5" aria-hidden="true" />}
-          </button>
+          <div className="absolute top-3 right-3 z-10 flex flex-col-reverse items-end gap-2 xl:flex-row xl:items-center">
+            <div
+              role="group"
+              aria-label="Simulation speed"
+              className="inline-flex items-center p-0.5 rounded-full border border-line-strong bg-panel/90 text-fg shadow-lg backdrop-blur"
+            >
+              {TIME_SCALES.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  onClick={() => setTimeScale(t.value)}
+                  aria-pressed={timeScale === t.value}
+                  title={t.value === 1 ? 'Normal simulation speed' : `Slow motion ${t.label}: inspect intake, compression, spark and exhaust`}
+                  className={`min-h-[36px] min-w-[2.6rem] px-2 rounded-full text-xs font-bold font-mono tabular-nums transition ${
+                    timeScale === t.value ? 'bg-accent text-app' : 'text-fg-soft hover:text-fg'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={togglePlaying}
+              aria-label={playing ? 'Pause animation' : 'Play animation'}
+              title={playing ? 'Pause animation' : 'Play animation'}
+              className="inline-flex items-center justify-center w-11 h-11 rounded-full border border-line-strong bg-panel/90 text-fg hover:bg-raised-hover shadow-lg backdrop-blur transition"
+            >
+              {playing ? <Pause className="w-5 h-5" aria-hidden="true" /> : <Play className="w-5 h-5" aria-hidden="true" />}
+            </button>
+          </div>
           {!isMobile && zen && (
             <TelemetryPill
               params={params}

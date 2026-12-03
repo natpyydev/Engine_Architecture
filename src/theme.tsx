@@ -4,7 +4,7 @@ export type Theme = 'dark' | 'light' | 'red';
 export const THEMES: Theme[] = ['dark', 'light', 'red'];
 
 const STORAGE_KEY = 'physics-engine-lab-theme';
-const THEME_COLOR: Record<Theme, string> = { dark: '#020617', light: '#ffffff', red: '#080305' };
+const THEME_COLOR: Record<Theme, string> = { dark: '#02040a', light: '#ffffff', red: '#080305' };
 
 /** Dark is the default; a saved choice (if any) wins. */
 function readInitialTheme(): Theme {

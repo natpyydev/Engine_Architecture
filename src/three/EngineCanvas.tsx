@@ -9,13 +9,13 @@ import { CylinderTelemetry, ViewMode } from '../engine/types';
 import { ENGINE_COMPONENTS } from '../engine/componentSpecs';
 import { EngineParams, CylinderMaterialId } from '../engine/engineParams';
 import { getWallThermalState, WALL_MODEL } from '../engine/thermodynamics';
-import { Camera } from 'lucide-react';
+import { Camera, Orbit } from 'lucide-react';
 import { Theme } from '../theme';
 import { getRenderProfile } from './deviceProfile';
 
 /** Scene colours per UI theme (the 3D scene follows the dark/light switch). */
 const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; floorOpacity: number; exposure: number }> = {
-  dark: { bg: 0x06080d, grid: 0x334155, gridFaint: 0x0f172a, floorOpacity: 0.35, exposure: 1.2 },
+  dark: { bg: 0x05081a, grid: 0x2a4a7a, gridFaint: 0x0d1a3a, floorOpacity: 0.35, exposure: 1.15 }, // Deep Space
   light: { bg: 0xe9eef5, grid: 0x94a3b8, gridFaint: 0xcbd5e1, floorOpacity: 0.18, exposure: 1.05 },
   red: { bg: 0x090204, grid: 0x7a1428, gridFaint: 0x2a0710, floorOpacity: 0.55, exposure: 1.15 },
 };
@@ -26,6 +26,8 @@ interface LightLook {
   key: [number, number];
   fill: [number, number];
   rim: [number, number];
+  rimA: [number, number]; // extra cool rim lights (Deep Space): cyan / indigo edge light on the metal parts
+  rimB: [number, number];
   under: number; // warm red underglow intensity
   env: number; // image-based lighting strength
 }
@@ -34,17 +36,32 @@ const STUDIO: LightLook = {
   key: [0xfffaed, 2.0],
   fill: [0x93c5fd, 1.3],
   rim: [0x0ea5e9, 1.5],
+  rimA: [0x38bdf8, 0],
+  rimB: [0x818cf8, 0],
   under: 0,
   env: 1,
 };
+/** Deep Space / Orbital Lab: cold starlight key, indigo fill, cyan + indigo rim lights. */
+const SPACE_LOOK: LightLook = {
+  ambient: [0x9db8ff, 0.38],
+  key: [0xe6efff, 1.75],
+  fill: [0x818cf8, 1.25],
+  rim: [0x38bdf8, 2.2],
+  rimA: [0x38bdf8, 2.6],
+  rimB: [0x818cf8, 2.0],
+  under: 0,
+  env: 0.85,
+};
 const LIGHT_LOOK: Record<Theme, LightLook> = {
-  dark: STUDIO,
+  dark: SPACE_LOOK,
   light: STUDIO,
   red: {
     ambient: [0x4a0c1a, 0.9],
     key: [0xff8a7a, 1.5],
     fill: [0xff2d78, 1.5],
     rim: [0xff1e42, 3.2],
+    rimA: [0x38bdf8, 0],
+    rimB: [0x818cf8, 0],
     under: 160,
     env: 0.35,
   },
@@ -59,6 +76,148 @@ const CAMERA_PRESETS: { id: CameraPresetId; label: string; short: string; pos: [
   { id: 'valve', label: 'Valve Train', short: 'Valve', pos: [0, 27, 13], target: [0, 9, 0] },
 ];
 const PRESET_MS = 900;
+/** OrbitControls auto-rotate speed (2.0 = one lap per 30 s): a gentle ~43 s lap for presentations. */
+const AUTO_ORBIT_SPEED = 1.4;
+
+/* ------------------------------------------------------------------ */
+/* Deep Space backdrop: nebula gradient + layered, twinkling starfield */
+/* ------------------------------------------------------------------ */
+
+/** Radial nebula (#02040a -> #0b1128 -> #161032) with faint cyan / violet clouds and a touch of dither (no banding). */
+function createNebulaTexture(): THREE.CanvasTexture | null {
+  const c = document.createElement('canvas');
+  c.width = 768;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const w = c.width;
+  const h = c.height;
+  const base = ctx.createRadialGradient(w * 0.5, h * 0.4, 0, w * 0.5, h * 0.4, Math.hypot(w, h) * 0.55);
+  base.addColorStop(0, '#161032');
+  base.addColorStop(0.46, '#0b1128');
+  base.addColorStop(1, '#02040a');
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, w, h);
+  const cloud = (x: number, y: number, r: number, rgb: string, a: number) => {
+    const g = ctx.createRadialGradient(x * w, y * h, 0, x * w, y * h, r * w);
+    g.addColorStop(0, `rgba(${rgb},${a})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  };
+  cloud(0.74, 0.28, 0.34, '56,189,248', 0.07);
+  cloud(0.24, 0.66, 0.4, '129,140,248', 0.09);
+  cloud(0.56, 0.86, 0.3, '168,85,247', 0.05);
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (Math.random() - 0.5) * 2.4;
+    d[i] += n;
+    d[i + 1] += n;
+    d[i + 2] += n;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const STAR_VERT = `
+attribute float aSize;
+attribute float aPhase;
+attribute float aSpeed;
+attribute vec3 aTint;
+uniform float uTime;
+uniform float uPx;
+uniform float uAmp;
+varying vec3 vTint;
+varying float vTw;
+void main() {
+  vTint = aTint;
+  float s = 0.5 + 0.5 * sin(uTime * aSpeed + aPhase);
+  vTw = 1.0 - uAmp * (1.0 - s) * 0.75;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  gl_Position.z = gl_Position.w * 0.9999; // pinned to the far plane: always behind the engine, never clipped
+  gl_PointSize = aSize * uPx * (0.8 + 0.2 * vTw);
+}`;
+const STAR_FRAG = `
+varying vec3 vTint;
+varying float vTw;
+void main() {
+  float d = length(gl_PointCoord - 0.5);
+  if (d > 0.5) discard;
+  float core = smoothstep(0.5, 0.0, d);
+  float a = core * core * (0.35 + 0.65 * core);
+  gl_FragColor = vec4(vTint * (0.55 + 0.9 * core), a * vTw);
+}`;
+
+/** Subtle star tints: mostly white / blue, some gold, a few indigo. [r, g, b, weight] */
+const STAR_TINTS: [number, number, number, number][] = [
+  [0.88, 0.93, 1.0, 0.5],
+  [0.55, 0.78, 1.0, 0.28],
+  [1.0, 0.86, 0.58, 0.14],
+  [0.64, 0.64, 1.0, 0.08],
+];
+
+interface StarLayer {
+  points: THREE.Points;
+  /** How much of the camera position the layer follows: 1 = glued to the camera (no parallax), 0 = fixed in the world. */
+  follow: number;
+  /** Slow drift, rad/s */
+  spin: number;
+}
+
+function createStarLayer(count: number, rMin: number, rMax: number, sizeMin: number, sizeMax: number, follow: number, spin: number, px: number, twinkle: number): StarLayer {
+  const pos = new Float32Array(count * 3);
+  const size = new Float32Array(count);
+  const phase = new Float32Array(count);
+  const speed = new Float32Array(count);
+  const tint = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const u = Math.random() * 2 - 1;
+    const a = Math.random() * Math.PI * 2;
+    const r = rMin + Math.random() * (rMax - rMin);
+    const q = Math.sqrt(1 - u * u);
+    pos[i * 3] = r * q * Math.cos(a);
+    pos[i * 3 + 1] = r * u;
+    pos[i * 3 + 2] = r * q * Math.sin(a);
+    size[i] = sizeMin + (sizeMax - sizeMin) * Math.pow(Math.random(), 2.2); // mostly small, a few bright giants
+    phase[i] = Math.random() * Math.PI * 2;
+    speed[i] = 0.6 + Math.random() * 2.2;
+    let pick = Math.random();
+    let c = STAR_TINTS[0];
+    for (const t of STAR_TINTS) {
+      if (pick < t[3]) {
+        c = t;
+        break;
+      }
+      pick -= t[3];
+    }
+    const lum = 0.55 + 0.45 * ((size[i] - sizeMin) / Math.max(0.001, sizeMax - sizeMin)) + Math.random() * 0.15;
+    tint[i * 3] = c[0] * lum;
+    tint[i * 3 + 1] = c[1] * lum;
+    tint[i * 3 + 2] = c[2] * lum;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+  geo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1));
+  geo.setAttribute('aTint', new THREE.BufferAttribute(tint, 3));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uPx: { value: px }, uAmp: { value: twinkle } },
+    vertexShader: STAR_VERT,
+    fragmentShader: STAR_FRAG,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  points.renderOrder = -10;
+  return { points, follow, spin };
+}
 
 interface CamTween {
   fromP: THREE.Vector3;
@@ -125,8 +284,19 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     key: THREE.DirectionalLight;
     fill: THREE.DirectionalLight;
     rim: THREE.DirectionalLight;
+    rimA: THREE.DirectionalLight;
+    rimB: THREE.DirectionalLight;
     under: THREE.PointLight;
   } | null>(null);
+  const starsRef = useRef<THREE.Group | null>(null);
+  const nebulaRef = useRef<THREE.CanvasTexture | null>(null);
+  // Auto-Orbit showcase: the camera slowly circles the engine until the user takes over
+  const [autoOrbit, setAutoOrbitState] = useState<boolean>(false);
+  const autoOrbitRef = useRef<boolean>(false);
+  const setAutoOrbit = useCallback((on: boolean) => {
+    autoOrbitRef.current = on;
+    setAutoOrbitState(on);
+  }, []);
   const embersRef = useRef<THREE.Points | null>(null);
   const pendingOrbit = useRef({ theta: 0, phi: 0 });
 
@@ -135,11 +305,12 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     () => ({
       orbit: (dx, dy) => {
         tweenRef.current = null;
+        setAutoOrbit(false); // a hand sweep is manual control
         pendingOrbit.current.theta -= dx * ORBIT_YAW_GAIN;
         pendingOrbit.current.phi -= dy * ORBIT_PITCH_GAIN;
       },
     }),
-    []
+    [setAutoOrbit]
   );
 
   // Hover tooltip: name and material of the part under the mouse
@@ -163,6 +334,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     if (!camera || !controls || !preset) return;
     pendingOrbit.current.theta = 0;
     pendingOrbit.current.phi = 0;
+    setAutoOrbit(false); // picking a preset is an explicit camera choice
     tweenRef.current = {
       fromP: camera.position.clone(),
       fromT: controls.target.clone(),
@@ -171,7 +343,16 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       start: performance.now(),
     };
     setActivePreset(id);
-  }, []);
+  }, [setAutoOrbit]);
+
+  const toggleAutoOrbit = useCallback(() => {
+    const next = !autoOrbitRef.current;
+    setAutoOrbit(next);
+    if (next) {
+      tweenRef.current = null;
+      setActivePreset(null);
+    }
+  }, [setAutoOrbit]);
 
   // Save the current 3D view as a PNG (used for the figures in the technical binder)
   const handleCaptureScreenshot = useCallback(() => {
@@ -252,6 +433,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     controls.addEventListener('start', () => {
       tweenRef.current = null;
       setActivePreset(null);
+      setAutoOrbit(false); // drag / pinch / wheel = manual control: stop the showcase orbit
     });
     const orbitOffset = new THREE.Vector3();
     const orbitSph = new THREE.Spherical();
@@ -284,11 +466,36 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     rimLight.position.set(0, -12, -18);
     scene.add(rimLight);
 
+    // Deep Space rim lights: cyan + indigo edge light on the metallic V8 parts (intensity 0 outside the dark theme)
+    const rimA = new THREE.DirectionalLight(0x38bdf8, 0);
+    rimA.position.set(-20, 11, -17);
+    scene.add(rimA);
+    const rimB = new THREE.DirectionalLight(0x818cf8, 0);
+    rimB.position.set(19, 7, -21);
+    scene.add(rimB);
+
     // Red Room: warm red underglow (off in the other themes)
     const underGlow = new THREE.PointLight(0xff1030, 0, 45, 2);
     underGlow.position.set(0, -3.4, 0);
     scene.add(underGlow);
-    lightsRef.current = { ambient: ambientLight, key: keyLight, fill: fillLight, rim: rimLight, under: underGlow };
+    lightsRef.current = { ambient: ambientLight, key: keyLight, fill: fillLight, rim: rimLight, rimA, rimB, under: underGlow };
+
+    // Deep Space: nebula backdrop + three twinkling, drifting, parallaxing star layers (shown only in the dark theme)
+    nebulaRef.current = createNebulaTexture();
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const starPx = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio);
+    const starLight = profile.isMobile ? 0.5 : 1;
+    const starGroup = new THREE.Group();
+    starGroup.name = 'DeepSpaceStars';
+    starGroup.visible = false;
+    const starLayers: StarLayer[] = [
+      createStarLayer(Math.round(950 * starLight), 170, 240, 1.0, 2.3, 0.92, 0.004, starPx, reduceMotion ? 0 : 1),
+      createStarLayer(Math.round(480 * starLight), 110, 165, 1.6, 3.4, 0.78, 0.008, starPx, reduceMotion ? 0 : 1),
+      createStarLayer(Math.round(150 * starLight), 70, 105, 2.4, 5.2, 0.55, 0.014, starPx, reduceMotion ? 0 : 1),
+    ];
+    starLayers.forEach((l) => starGroup.add(l.points));
+    scene.add(starGroup);
+    starsRef.current = starGroup;
 
     // Red Room: slow floating embers / dust (visible only in that theme)
     const emberCount = profile.isMobile ? 70 : 160;
@@ -484,7 +691,20 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
         po.theta *= 1 - k;
         po.phi *= 1 - k;
       }
-      controls.update();
+      // Star layers follow the camera by different amounts (parallax) and drift slowly; they twinkle in the shader
+      if (starGroup.visible) {
+        const ts = nowMs / 1000;
+        for (const l of starLayers) {
+          l.points.position.copy(camera.position).multiplyScalar(l.follow);
+          if (!reduceMotion) l.points.rotation.y += frameDt * l.spin;
+          (l.points.material as THREE.ShaderMaterial).uniforms.uTime.value = ts;
+        }
+      }
+
+      // Auto-Orbit: gentle lap around the engine (paused while a preset move or a hand sweep is running)
+      controls.autoRotate = autoOrbitRef.current && !tweenRef.current;
+      controls.autoRotateSpeed = AUTO_ORBIT_SPEED;
+      controls.update(frameDt);
 
       if (pendingResize) {
         lastW = targetW;
@@ -565,6 +785,13 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       controlsRef.current = null;
       lightsRef.current = null;
       embersRef.current = null;
+      starsRef.current = null;
+      starLayers.forEach((l) => {
+        l.points.geometry.dispose();
+        (l.points.material as THREE.ShaderMaterial).dispose();
+      });
+      nebulaRef.current?.dispose();
+      nebulaRef.current = null;
       emberGeo.dispose();
       emberMat.dispose();
       emberTex.dispose();
@@ -582,12 +809,13 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     const renderer = rendererRef.current;
     if (!scene || !renderer) return;
     const t = SCENE_THEME[theme];
+    const space = theme === 'dark' && !transparent; // Deep Space backdrop: not over the AR webcam feed
     if (transparent) {
       scene.background = null;
       scene.fog = null;
       renderer.setClearColor(0x000000, 0);
     } else {
-      scene.background = new THREE.Color(t.bg);
+      scene.background = space && nebulaRef.current ? nebulaRef.current : new THREE.Color(t.bg);
       if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
       else scene.fog = new THREE.FogExp2(t.bg, 0.006);
     }
@@ -605,12 +833,18 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       lights.fill.intensity = look.fill[1];
       lights.rim.color.setHex(look.rim[0]);
       lights.rim.intensity = look.rim[1];
+      lights.rimA.color.setHex(look.rimA[0]);
+      lights.rimA.intensity = look.rimA[1];
+      lights.rimB.color.setHex(look.rimB[0]);
+      lights.rimB.intensity = look.rimB[1];
       lights.under.intensity = look.under;
     }
     scene.environmentIntensity = look.env;
     if (embersRef.current) embersRef.current.visible = theme === 'red';
     if (materialsRef.current) applyRedRoomMaterials(materialsRef.current, theme === 'red');
     visualizerRef.current?.setRedRoom(theme === 'red');
+    visualizerRef.current?.setSpace(theme === 'dark'); // ion-blue plasma combustion
+    if (starsRef.current) starsRef.current.visible = space;
     renderer.toneMappingExposure = t.exposure;
     if (floorMatRef.current) floorMatRef.current.opacity = t.floorOpacity;
     const grid = gridRef.current;
@@ -675,6 +909,20 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
             <span className="hidden md:inline">{c.label}</span>
           </button>
         ))}
+        <span aria-hidden="true" className="shrink-0 self-stretch w-px my-1.5 mx-0.5 bg-line-strong/70" />
+        <button
+          type="button"
+          onClick={toggleAutoOrbit}
+          aria-pressed={autoOrbit}
+          title="Auto-Orbit: slowly circle the engine (drag or pinch to take over)"
+          className={`shrink-0 inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full text-xs font-semibold whitespace-nowrap transition ${
+            autoOrbit ? 'bg-accent text-app' : 'text-fg-soft hover:text-fg'
+          }`}
+        >
+          <Orbit className={`w-3.5 h-3.5 ${autoOrbit ? 'animate-spin [animation-duration:6s]' : ''}`} aria-hidden="true" />
+          <span className="md:hidden">Orbit</span>
+          <span className="hidden md:inline">Auto-Orbit</span>
+        </button>
       </div>
 
       <div className="hidden lg:block absolute bottom-3 left-3 z-10 pointer-events-none text-[11px] text-fg-soft font-sans max-w-[45%] bg-panel/75 rounded-md px-2 py-1">

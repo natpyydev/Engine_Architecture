@@ -73,6 +73,59 @@
   box-shadow: inset 0 0 90px rgb(255 30 66 / 0.22), inset 0 0 18px rgb(255 30 66 / 0.25);
 }
 
+/* ------------------------------------------------------------------ */
+/* Deep Space / Orbital Lab (Night / Dark theme): cosmic glass panels, */
+/* starlight-cyan borders, nebula backdrop behind the translucent UI.  */
+/* ------------------------------------------------------------------ */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --c-app: 2 4 10; /* #02040a */
+  --c-panel: 5 9 22; /* rgba(5, 9, 22, x) */
+  --c-raised: 12 19 44;
+  --c-raised-hover: 22 34 70;
+  --c-line: 32 78 122;
+  --c-line-strong: 56 132 186;
+  --c-fg: 244 248 255;
+  --c-fg-soft: 205 219 240;
+  --c-fg-muted: 150 170 204;
+  --c-fg-faint: 139 158 194;
+  --c-brand: 3 105 161;
+  --c-accent: 56 189 248; /* #38bdf8 electric cyan */
+}
+
+:root[data-theme='dark'] body,
+:root[data-theme='dark'] #root,
+:root[data-theme='dark'] .bg-app {
+  background-color: #02040a;
+  background-image:
+    radial-gradient(ellipse 60% 45% at 78% 18%, rgb(56 189 248 / 0.06), transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 38%, #161032 0%, #0b1128 46%, #02040a 100%);
+  background-attachment: fixed;
+}
+
+/* Cosmic glass: every themed panel / floating control gets deep translucent glass + backdrop blur */
+:root[data-theme='dark'] [class*='bg-panel'] {
+  background-color: rgba(5, 9, 22, 0.78);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+}
+:root[data-theme='dark'] button[class*='bg-panel']:hover {
+  background-color: rgba(10, 20, 48, 0.84);
+}
+/* Floating HUD pieces over the 3D view: crisp starlight-cyan hairline + soft cyan halo */
+:root[data-theme='dark'] [class*='bg-panel/'] {
+  border-color: rgb(125 211 252 / 0.34);
+  box-shadow: 0 0 0 1px rgb(56 189 248 / 0.07), 0 8px 28px rgb(0 0 0 / 0.5), 0 0 18px rgb(56 189 248 / 0.1),
+    inset 0 1px 0 rgb(186 230 253 / 0.1);
+}
+:root[data-theme='dark'] header[class*='bg-panel'],
+:root[data-theme='dark'] aside[class*='bg-panel'] {
+  border-color: rgb(56 189 248 / 0.26);
+}
+:root[data-theme='dark'] header[class*='bg-panel'] {
+  box-shadow: 0 1px 0 rgb(56 189 248 / 0.08), 0 6px 24px rgb(0 0 0 / 0.35);
+}
+
 @layer base {
   *, ::before, ::after {
     box-sizing: border-box;

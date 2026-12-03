@@ -46,6 +46,25 @@ const RED_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
   [3650, new THREE.Color(0xff6b81)],
 ];
 
+// Deep Space palette (Night/Dark theme): ion-blue plasma combustion
+const SPACE_FLAME_OUTER_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x0b2a66)],
+  [1800, new THREE.Color(0x1e5bd8)],
+  [2700, new THREE.Color(0x38bdf8)], // baseline ion-blue plasma
+  [3200, new THREE.Color(0x7dd3fc)],
+  [3650, new THREE.Color(0xcffafe)],
+];
+const SPACE_FLAME_CORE_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x60a5fa)],
+  [2700, new THREE.Color(0xe0f7ff)],
+  [3650, new THREE.Color(0xffffff)],
+];
+const SPACE_FLAME_LIGHT_STOPS: [number, THREE.Color][] = [
+  [1200, new THREE.Color(0x1d4ed8)],
+  [2700, new THREE.Color(0x38bdf8)],
+  [3650, new THREE.Color(0xbae6fd)],
+];
+
 function gradientColor(stops: [number, THREE.Color][], tempK: number, out: THREE.Color): THREE.Color {
   if (tempK <= stops[0][0]) return out.copy(stops[0][1]);
   for (let i = 1; i < stops.length; i++) {
@@ -68,6 +87,7 @@ export class FlowVisualizer {
   private chamberLights: THREE.PointLight[] = [];
 
   private redRoom = false;
+  private space = false;
   private heatInputPct: number = 100;
   private flameBrightness: number = 1;
   private flameWidth: number = 1;
@@ -102,6 +122,13 @@ export class FlowVisualizer {
     this.applyHeatVisuals();
   }
 
+  /** Deep Space (Night/Dark) theme: bright ion-blue plasma flames, chamber flashes and sparks. */
+  public setSpace(on: boolean) {
+    if (on === this.space) return;
+    this.space = on;
+    this.applyHeatVisuals();
+  }
+
   private applyHeatVisuals() {
     const h = this.heatInputPct / 100;
     const peakK = getPeakCombustionTempK(this.heatInputPct);
@@ -109,15 +136,15 @@ export class FlowVisualizer {
     this.flameWidth = 0.8 + 0.2 * h;
 
     const red = this.redRoom;
-    this.flameOuterMeshes.forEach((m) =>
-      (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(red ? RED_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS, peakK, this.tmpColor))
-    );
-    this.flameCoreMeshes.forEach((m) =>
-      (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(red ? RED_FLAME_CORE_STOPS : FLAME_CORE_STOPS, peakK, this.tmpColor))
-    );
-    this.chamberLights.forEach((l) => l.color.copy(gradientColor(red ? RED_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS, peakK, this.tmpColor)));
-    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : 0xa5b4fc));
-    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : 0xb91c1c));
+    const space = !red && this.space;
+    const outerStops = red ? RED_FLAME_OUTER_STOPS : space ? SPACE_FLAME_OUTER_STOPS : FLAME_OUTER_STOPS;
+    const coreStops = red ? RED_FLAME_CORE_STOPS : space ? SPACE_FLAME_CORE_STOPS : FLAME_CORE_STOPS;
+    const lightStops = red ? RED_FLAME_LIGHT_STOPS : space ? SPACE_FLAME_LIGHT_STOPS : FLAME_LIGHT_STOPS;
+    this.flameOuterMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(outerStops, peakK, this.tmpColor)));
+    this.flameCoreMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.copy(gradientColor(coreStops, peakK, this.tmpColor)));
+    this.chamberLights.forEach((l) => l.color.copy(gradientColor(lightStops, peakK, this.tmpColor)));
+    this.sparkMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff6b81 : space ? 0x9be7ff : 0xa5b4fc));
+    this.exhaustPuffMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.setHex(red ? 0xff1e42 : space ? 0x6d8dff : 0xb91c1c));
   }
 
   /** Position of the cylinder head, spark plug and bank angle for one cylinder. */
