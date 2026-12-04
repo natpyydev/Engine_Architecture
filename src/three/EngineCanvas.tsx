@@ -387,6 +387,8 @@ const ORBIT_PITCH_GAIN = 3.0;
 export interface EngineCanvasHandle {
   /** Orbit the camera by a screen-space drag (fractions of the view: +x right, +y down). Smoothed per frame. */
   orbit: (dx: number, dy: number) => void;
+  /** Fly the camera to one of the named angles (Isometric, Piston & Spark, Crankshaft, Valve Train). */
+  setCameraPreset: (id: CameraPresetId) => void;
 }
 
 interface EngineCanvasProps {
@@ -448,18 +450,6 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
   const embersRef = useRef<THREE.Points | null>(null);
   const pendingOrbit = useRef({ theta: 0, phi: 0 });
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      orbit: (dx, dy) => {
-        tweenRef.current = null;
-        setAutoOrbit(false); // a hand sweep is manual control
-        pendingOrbit.current.theta -= dx * ORBIT_YAW_GAIN;
-        pendingOrbit.current.phi -= dy * ORBIT_PITCH_GAIN;
-      },
-    }),
-    [setAutoOrbit]
-  );
 
   // Hover tooltip: name and material of the part under the mouse
   const [hoveredComponent, setHoveredComponent] = useState<{
@@ -495,6 +485,20 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     };
     setActivePreset(id);
   }, [setAutoOrbit]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      orbit: (dx, dy) => {
+        tweenRef.current = null;
+        setAutoOrbit(false); // a hand sweep is manual control
+        pendingOrbit.current.theta -= dx * ORBIT_YAW_GAIN;
+        pendingOrbit.current.phi -= dy * ORBIT_PITCH_GAIN;
+      },
+      setCameraPreset: goToPreset,
+    }),
+    [setAutoOrbit, goToPreset]
+  );
 
   const toggleAutoOrbit = useCallback(() => {
     const next = !autoOrbitRef.current;

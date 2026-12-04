@@ -15,13 +15,14 @@ import {
   getTotalDisplacementL,
 } from './engine/engineParams';
 import { ViewMode } from './engine/types';
-import { ExperimentPreset, presetEngineParams } from './engine/experimentPresets';
+import { EXPERIMENT_PRESETS, ExperimentPreset, presetEngineParams } from './engine/experimentPresets';
 import { ThemeToggle } from './components/ThemeToggle';
-import { ultraStageFor, useTheme } from './theme';
+import { Theme, ultraStageFor, useTheme } from './theme';
 import { getWallThermalState } from './engine/thermodynamics';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
 import { AudioControls } from './components/AudioControls';
 import { IntroOverlay, readIntroHidden } from './components/IntroOverlay';
+import { GuidedTour, TourSetup } from './components/GuidedTour';
 import { soundEngine } from './audio/soundEngine';
 import {
   Gear,
@@ -37,7 +38,7 @@ import {
   lockedRpm,
   stepDrivetrain,
 } from './engine/drivetrain';
-import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2, HelpCircle } from 'lucide-react';
+import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2, HelpCircle, Compass } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
 
@@ -77,7 +78,7 @@ export const App: React.FC = () => {
   const [sheetTall, setSheetTall] = useState<boolean>(false);
   const isMobile = useMediaQuery('(max-width: 767px)');
   const [zen, setZen] = useState<boolean>(false); // desktop Presentation / Zen HUD mode
-  const { theme, visualTheme, setUltraStage } = useTheme();
+  const { theme, setTheme, visualTheme, setUltraStage } = useTheme();
   // Ultra: live thermal stress ratio = wall temperature / material service limit (updates with heat input, material, displacement)
   const thermalRatio = useMemo(() => {
     const w = getWallThermalState(params);
@@ -91,6 +92,8 @@ export const App: React.FC = () => {
   }, [visualTheme]);
   const [introOpen, setIntroOpen] = useState<boolean>(() => !readIntroHidden()); // launch card on first open, unless the presenter turned it off
   const closeIntro = useCallback(() => setIntroOpen(false), []);
+  const [tourOpen, setTourOpen] = useState<boolean>(false); // Guided Defense Tour
+  const themeBeforeTour = useRef<Theme>('dark');
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
@@ -184,6 +187,39 @@ export const App: React.FC = () => {
     setParams(sanitizeEngineParams(presetEngineParams(preset)));
   }, []);
 
+  // Guided Defense Tour: one step = camera angle + view + theme + RPM + physics preset
+  const applyTourSetup = useCallback(
+    (s: TourSetup) => {
+      const preset = s.presetId ? EXPERIMENT_PRESETS.find((p) => p.id === s.presetId) : undefined;
+      if (preset) applyPreset(preset);
+      else setParams(DEFAULT_ENGINE_PARAMS);
+      setRpm(s.rpm);
+      setPlaying(true);
+      setViewMode(s.view);
+      setTheme(s.theme);
+      engineRef.current?.setCameraPreset(s.camera);
+      setZen(false);
+      if (s.showResults && isMobile) {
+        setTab('results');
+        setSheetOpen(true);
+      }
+    },
+    [applyPreset, setTheme, isMobile]
+  );
+  const startTour = useCallback(() => {
+    themeBeforeTour.current = theme;
+    setIntroOpen(false);
+    setAssistantOpen(false);
+    setHandControl(false);
+    setTourOpen(true);
+  }, [theme]);
+  const exitTour = useCallback(() => {
+    setTourOpen(false);
+    setTheme(themeBeforeTour.current);
+  }, [setTheme]);
+  const tourOpenTutor = useCallback(() => setAssistantOpen(true), []);
+  const tourOpenHand = useCallback(() => setHandControl(true), []);
+
   // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -191,7 +227,11 @@ export const App: React.FC = () => {
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
       const k = e.key.toLowerCase();
-      if (k === 'e') shiftUp();
+      if (e.key === ' ') {
+        if (el && el.tagName === 'BUTTON') return; // Space already activates a focused button
+        e.preventDefault();
+        setPlaying((v) => !v);
+      } else if (k === 'e') shiftUp();
       else if (k === 'q') shiftDown();
       else if (k === 'h' && window.matchMedia('(min-width: 768px)').matches) setZen((v) => !v);
     };
@@ -410,6 +450,20 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={tourOpen ? exitTour : startTour}
+            aria-pressed={tourOpen}
+            title="Guided Tour: a 5-step walkthrough for the defense"
+            className={`inline-flex items-center justify-center gap-1.5 h-10 min-w-10 px-2.5 rounded-lg border transition ${
+              tourOpen
+                ? 'border-accent bg-raised text-accent'
+                : 'border-line-strong bg-raised text-fg-soft hover:text-fg hover:bg-raised-hover'
+            }`}
+          >
+            <Compass className="w-[18px] h-[18px] text-accent" aria-hidden="true" />
+            <span className="hidden sm:inline text-xs font-semibold">Guided Tour</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setIntroOpen(true)}
             aria-label="About / Intro"
             title="About / Intro: reopen the credits card"
@@ -475,6 +529,7 @@ export const App: React.FC = () => {
               {playing ? <Pause className="w-5 h-5" aria-hidden="true" /> : <Play className="w-5 h-5" aria-hidden="true" />}
             </button>
           </div>
+          {tourOpen && <GuidedTour onApply={applyTourSetup} onExit={exitTour} onOpenTutor={tourOpenTutor} onOpenHandControl={tourOpenHand} />}
           {!isMobile && zen && (
             <TelemetryPill
               params={params}

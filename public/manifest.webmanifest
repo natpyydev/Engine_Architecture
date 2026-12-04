@@ -1,0 +1,14 @@
+{
+  "name": "Physics Engine Lab",
+  "short_name": "Physics Lab",
+  "description": "Interactive 3D four-stroke V8 engine thermodynamics simulator (MNHS STEM, Physics 2, Group 6). Works offline.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "icons": [
+    { "src": "group6-logo.png", "sizes": "256x256", "type": "image/png", "purpose": "any" }
+  ]
+}
