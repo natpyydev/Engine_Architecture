@@ -21,7 +21,7 @@ const SCENE_THEME: Record<Theme, { bg: number; grid: number; gridFaint: number; 
   red: { bg: 0x090204, grid: 0x7a1428, gridFaint: 0x2a0710, floorOpacity: 0.55, exposure: 1.15 },
   moss: { bg: 0x07170e, grid: 0x1f6b3f, gridFaint: 0x0c2a1a, floorOpacity: 0.5, exposure: 1.15 }, // Moss Green
   amber: { bg: 0x140d03, grid: 0x8a5a0c, gridFaint: 0x2e1d06, floorOpacity: 0.5, exposure: 1.15 }, // Ultra caution
-  christmas: { bg: 0x05100b, grid: 0x8a6a1c, gridFaint: 0x12301f, floorOpacity: 0.5, exposure: 1.15 }, // Christmas
+  christmas: { bg: 0x070d24, grid: 0x5b7bb8, gridFaint: 0x16224a, floorOpacity: 0.5, exposure: 1.2 }, // Christmas: midnight-navy winter night
 };
 
 /** Studio lighting per theme: [colour, intensity]. The Red Room swaps the cool studio for crimson / magenta drama. */
@@ -97,17 +97,17 @@ const LIGHT_LOOK: Record<Theme, LightLook> = {
     underColor: 0xf59e0b,
     env: 0.45,
   },
-  // Christmas: deep pine ambient, warm golden key, pine-green fill, golden + ruby rim lights, ruby underglow
+  // Christmas: moonlit navy ambient, warm lantern-gold key, icy-blue fill, golden + ruby rim lights, warm glow bounced off the snow
   christmas: {
-    ambient: [0x0f3a22, 0.9],
-    key: [0xffe3a0, 1.7],
-    fill: [0x15803d, 1.25],
+    ambient: [0x24366f, 1.0],
+    key: [0xffe6a8, 1.7],
+    fill: [0x6f8cff, 1.2],
     rim: [0xfbbf24, 2.9],
-    rimA: [0xfbbf24, 2.4],
-    rimB: [0xef4444, 2.2],
-    under: 110,
-    underColor: 0xdc2626,
-    env: 0.45,
+    rimA: [0xffd36b, 2.3],
+    rimB: [0xef4444, 2.1],
+    under: 95,
+    underColor: 0xffb347,
+    env: 0.5,
   },
 };
 
@@ -148,6 +148,79 @@ function createMossBackdropTexture(c0 = '#0d2618', c1 = '#081a10', c2 = '#040b07
   g.addColorStop(1, c2);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 512);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Christmas backdrop: midnight-navy sky, moon glow, stars, distant snowy hills and snow-capped pines (no image file). */
+function createXmasNightTexture(): THREE.CanvasTexture | null {
+  const c = document.createElement('canvas');
+  c.width = 768;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const w = c.width;
+  const h = c.height;
+  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#0d1850');
+  sky.addColorStop(0.5, '#0a1238');
+  sky.addColorStop(1, '#070d24');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, h);
+  // moon halo + disc
+  const mx = w * 0.82;
+  const my = h * 0.16;
+  const halo = ctx.createRadialGradient(mx, my, 0, mx, my, 130);
+  halo.addColorStop(0, 'rgba(255,244,214,0.55)');
+  halo.addColorStop(0.25, 'rgba(255,236,190,0.18)');
+  halo.addColorStop(1, 'rgba(255,236,190,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#fff4d6';
+  ctx.beginPath();
+  ctx.arc(mx, my, 24, 0, Math.PI * 2);
+  ctx.fill();
+  // stars
+  for (let i = 0; i < 170; i++) {
+    const x = Math.random() * w;
+    const y = Math.random() * h * 0.62;
+    ctx.fillStyle = `rgba(255,${240 + Math.floor(Math.random() * 15)},${210 + Math.floor(Math.random() * 45)},${0.25 + Math.random() * 0.7})`;
+    ctx.fillRect(x, y, Math.random() < 0.12 ? 2 : 1, Math.random() < 0.12 ? 2 : 1);
+  }
+  // distant snowy hills
+  const hill = (base: number, amp: number, phase: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let x = 0; x <= w; x += 8) ctx.lineTo(x, base + Math.sin(x / 120 + phase) * amp + Math.sin(x / 47 + phase * 2) * amp * 0.25);
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fill();
+  };
+  hill(h * 0.8, 14, 0.6, '#1a2a66');
+  // snow-capped pines on the far ridge
+  for (let i = 0; i < 26; i++) {
+    const x = (i / 26) * w + Math.random() * 20;
+    const th = 26 + Math.random() * 34;
+    const base = h * 0.82 + Math.sin(x / 120 + 0.6) * 14;
+    ctx.fillStyle = '#0b1b3f';
+    ctx.beginPath();
+    ctx.moveTo(x, base - th);
+    ctx.lineTo(x - th * 0.28, base);
+    ctx.lineTo(x + th * 0.28, base);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(214,228,255,0.8)';
+    ctx.beginPath();
+    ctx.moveTo(x, base - th);
+    ctx.lineTo(x - th * 0.12, base - th * 0.6);
+    ctx.lineTo(x + th * 0.12, base - th * 0.6);
+    ctx.closePath();
+    ctx.fill();
+  }
+  hill(h * 0.9, 10, 2.4, '#8ea6d8');
+  hill(h * 0.96, 8, 4.1, '#d6e4ff');
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -362,6 +435,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
   const mossBackdropRef = useRef<THREE.CanvasTexture | null>(null);
   const xmasBackdropRef = useRef<THREE.CanvasTexture | null>(null);
   const snowRef = useRef<THREE.Points | null>(null);
+  const decorRef = useRef<THREE.Group | null>(null);
   const lookTargetRef = useRef<LightLook | null>(null);
   const lookSnapRef = useRef<boolean>(true);
   // Auto-Orbit showcase: the camera slowly circles the engine until the user takes over
@@ -560,7 +634,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     // Deep Space: nebula backdrop + three twinkling, drifting, parallaxing star layers (shown only in the dark theme)
     nebulaRef.current = createNebulaTexture();
     mossBackdropRef.current = createMossBackdropTexture();
-    xmasBackdropRef.current = createMossBackdropTexture('#102a1d', '#0a1f15', '#05100b'); // Christmas: winter-pine radial studio
+    xmasBackdropRef.current = createXmasNightTexture(); // Christmas: moonlit snowy night sky
     const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const starPx = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio);
     const starLight = profile.isMobile ? 0.5 : 1;
@@ -622,7 +696,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     embersRef.current = embers;
 
     // Christmas: gently falling 3D snowflakes drifting down around the engine
-    const snowCount = profile.isMobile ? 160 : 380;
+    const snowCount = profile.isMobile ? 220 : 520;
     const snowPos = new Float32Array(snowCount * 3);
     const snowSpeed = new Float32Array(snowCount);
     const snowPhase = new Float32Array(snowCount);
@@ -639,9 +713,9 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     const snowMat = new THREE.PointsMaterial({
       map: emberTex,
       color: 0xffffff,
-      size: 0.34,
+      size: 0.4,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.95,
       depthWrite: false,
       fog: false,
     });
@@ -650,6 +724,94 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     snow.visible = false;
     scene.add(snow);
     snowRef.current = snow;
+
+    // Christmas set dressing: snowy ground disc, snow-capped pines and twinkling string lights / tree stars
+    const decor = new THREE.Group();
+    decor.name = 'ChristmasDecor';
+    decor.visible = false;
+    const decorGeos: THREE.BufferGeometry[] = [];
+    const decorMats: THREE.Material[] = [];
+    const groundCv = document.createElement('canvas');
+    groundCv.width = groundCv.height = 256;
+    const gctx = groundCv.getContext('2d');
+    if (gctx) {
+      const gg = gctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+      gg.addColorStop(0, 'rgba(236,243,255,1)');
+      gg.addColorStop(0.6, 'rgba(214,228,255,0.9)');
+      gg.addColorStop(1, 'rgba(214,228,255,0)');
+      gctx.fillStyle = gg;
+      gctx.fillRect(0, 0, 256, 256);
+    }
+    const groundTex = new THREE.CanvasTexture(groundCv);
+    groundTex.colorSpace = THREE.SRGBColorSpace;
+    const groundGeo = new THREE.CircleGeometry(34, 48);
+    const groundMat = new THREE.MeshStandardMaterial({ map: groundTex, transparent: true, roughness: 1, metalness: 0, depthWrite: false });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -4.52;
+    ground.receiveShadow = true;
+    decor.add(ground);
+    decorGeos.push(groundGeo);
+    decorMats.push(groundMat);
+    const treeMat = new THREE.MeshStandardMaterial({ color: 0x0f4a32, roughness: 0.9, flatShading: true });
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xeaf2ff, roughness: 0.95, flatShading: true });
+    decorMats.push(treeMat, capMat);
+    const lightPos: number[] = [];
+    const lightCol: number[] = [];
+    const starPos: number[] = [];
+    const treeSpots = profile.isMobile ? 6 : 10;
+    for (let n = 0; n < treeSpots; n++) {
+      // spread around the engine but keep the default camera quadrant (about 10..100 degrees) clear
+      const ang = ((10 + (n + 0.5) * (350 / treeSpots) + 90) * Math.PI) / 180;
+      const r = 24 + (n % 3) * 3.2;
+      const x = Math.cos(ang) * r;
+      const z = Math.sin(ang) * r;
+      const th = 10 + (n % 4) * 2.2;
+      const tier = (k: number) => {
+        const f = 1 - k * 0.27;
+        const rad = 3.3 * (th / 12) * f;
+        const hh = th * 0.42;
+        const y = -4.5 + th * 0.18 + k * th * 0.26;
+        const cone = new THREE.ConeGeometry(rad, hh, 9);
+        const cap = new THREE.ConeGeometry(rad * 0.62, hh * 0.52, 9);
+        decorGeos.push(cone, cap);
+        const m1 = new THREE.Mesh(cone, treeMat);
+        m1.position.set(x, y + hh / 2, z);
+        const m2 = new THREE.Mesh(cap, capMat);
+        m2.position.set(x, y + hh * 0.74, z);
+        m1.castShadow = false;
+        decor.add(m1, m2);
+      };
+      tier(0);
+      tier(1);
+      tier(2);
+      // spiral of warm gold / ruby string lights up the tree
+      for (let i = 0; i < 22; i++) {
+        const t = i / 21;
+        const a = t * Math.PI * 7 + n;
+        const rr = 3.2 * (th / 12) * (1 - t * 0.9) + 0.25;
+        lightPos.push(x + Math.cos(a) * rr, -4.0 + t * th * 0.9, z + Math.sin(a) * rr);
+        if (i % 3 === 0) lightCol.push(1, 0.25, 0.28);
+        else lightCol.push(1, 0.78, 0.25);
+      }
+      starPos.push(x, -4.4 + th * 1.0, z);
+    }
+    const lightsGeo = new THREE.BufferGeometry();
+    lightsGeo.setAttribute('position', new THREE.Float32BufferAttribute(lightPos, 3));
+    lightsGeo.setAttribute('color', new THREE.Float32BufferAttribute(lightCol, 3));
+    const lightsMat = new THREE.PointsMaterial({ map: emberTex, vertexColors: true, size: 0.55, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
+    const starMat = new THREE.PointsMaterial({ map: emberTex, color: 0xffd36b, size: 1.7, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    const lightsPts = new THREE.Points(lightsGeo, lightsMat);
+    const starPts = new THREE.Points(starGeo, starMat);
+    lightsPts.frustumCulled = false;
+    starPts.frustumCulled = false;
+    decor.add(lightsPts, starPts);
+    decorGeos.push(lightsGeo, starGeo);
+    decorMats.push(lightsMat, starMat);
+    scene.add(decor);
+    decorRef.current = decor;
     let lastFrame = performance.now();
 
     // Reflective Metallic Ground Grid & Shadow Receiver
@@ -884,6 +1046,13 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
         snowGeo.attributes.position.needsUpdate = true;
       }
 
+      // Christmas string lights and tree stars twinkle
+      if (decor.visible) {
+        const tt = nowMs / 1000;
+        lightsMat.opacity = 0.72 + 0.28 * Math.sin(tt * 2.6);
+        starMat.opacity = 0.7 + 0.3 * Math.sin(tt * 1.7 + 1.3);
+      }
+
       // Studio lights glide toward the current theme's look (Ultra: green -> amber -> crimson)
       const lookT = lookTargetRef.current;
       const lt = lightsRef.current;
@@ -1022,6 +1191,10 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       xmasBackdropRef.current?.dispose();
       xmasBackdropRef.current = null;
       snowRef.current = null;
+      decorRef.current = null;
+      decorGeos.forEach((g) => g.dispose());
+      decorMats.forEach((m) => m.dispose());
+      groundTex.dispose();
       snowGeo.dispose();
       snowMat.dispose();
       emberGeo.dispose();
@@ -1058,7 +1231,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(t.bg);
       else scene.fog = new THREE.FogExp2(t.bg, 0.006);
     }
-    if (gridRef.current) gridRef.current.visible = !transparent;
+    if (gridRef.current) gridRef.current.visible = !transparent && theme !== 'christmas'; // Christmas: snowy ground instead of the grid
 
     // Studio lights, image-based lighting, embers, exhaust-header glow and flame palette follow the theme
     const look = LIGHT_LOOK[theme];
@@ -1102,6 +1275,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     visualizerRef.current?.setAmber(theme === 'amber'); // Ultra caution: amber-gold combustion
     visualizerRef.current?.setChristmas(theme === 'christmas'); // golden-red combustion
     if (snowRef.current) snowRef.current.visible = theme === 'christmas';
+    if (decorRef.current) decorRef.current.visible = theme === 'christmas' && !transparent;
     if (starsRef.current) starsRef.current.visible = space;
     renderer.toneMappingExposure = t.exposure;
     if (floorMatRef.current) floorMatRef.current.opacity = t.floorOpacity;

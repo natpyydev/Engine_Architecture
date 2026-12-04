@@ -257,7 +257,7 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
       ctx.shadowColor = `rgba(${pal.glow},${active ? 0.7 : 0.35})`;
       ctx.shadowBlur = mobile ? 4 : 10;
       roundRect(ctx, px, py, pw, ph, ph / 2);
-      ctx.fillStyle = themeRef.current === 'red' ? 'rgba(14,3,6,0.82)' : themeRef.current === 'moss' ? 'rgba(5,14,9,0.82)' : themeRef.current === 'amber' ? 'rgba(18,11,3,0.82)' : themeRef.current === 'christmas' ? 'rgba(6,18,12,0.84)' : themeRef.current === 'dark' ? 'rgba(5,9,22,0.78)' : 'rgba(6,10,18,0.78)';
+      ctx.fillStyle = themeRef.current === 'red' ? 'rgba(14,3,6,0.82)' : themeRef.current === 'moss' ? 'rgba(5,14,9,0.82)' : themeRef.current === 'amber' ? 'rgba(18,11,3,0.82)' : themeRef.current === 'christmas' ? 'rgba(7,13,36,0.86)' : themeRef.current === 'dark' ? 'rgba(5,9,22,0.78)' : 'rgba(6,10,18,0.78)';
       ctx.fill();
       ctx.restore();
       ctx.lineWidth = 1.2;

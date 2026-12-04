@@ -20,7 +20,7 @@ const CHART_COLORS: Record<Theme, { grid: string; text: string; baseline: string
   red: { grid: 'rgba(255,107,129,0.16)', text: '#c8929c', baseline: 'rgba(200,146,156,0.7)', line: '#ff1e42', dot: '#ff9a6e', dotEdge: '#080305' },
   moss: { grid: 'rgba(74,222,128,0.16)', text: '#86b898', baseline: 'rgba(134,184,152,0.7)', line: '#4ade80', dot: '#4ade80', dotEdge: '#06100a' },
   amber: { grid: 'rgba(245,158,11,0.18)', text: '#c4a674', baseline: 'rgba(196,166,116,0.7)', line: '#f59e0b', dot: '#fde047', dotEdge: '#140d03' },
-  christmas: { grid: 'rgba(251,191,36,0.16)', text: '#aac8b6', baseline: 'rgba(170,200,182,0.7)', line: '#fbbf24', dot: '#ef4444', dotEdge: '#07140e' },
+  christmas: { grid: 'rgba(251,191,36,0.15)', text: '#a9b8e0', baseline: 'rgba(169,184,224,0.7)', line: '#fbbf24', dot: '#ef4444', dotEdge: '#070d24' },
 };
 const PAD = { left: 40, right: 10, top: 10, bottom: 28 };
 

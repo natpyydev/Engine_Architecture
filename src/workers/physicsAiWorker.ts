@@ -9,7 +9,7 @@
  * Cache API by transformers.js ("transformers-cache"), so later sessions load them fully offline.
  * The ONNX Runtime wasm files are served from the app itself (public/ort, see scripts/copy-ort-wasm.mjs).
  */
-import { APP_PROMPT_FACTS } from '../engine/appKnowledge';
+import { APP_PROMPT_FACTS, APP_PROMPT_FACTS_BRIEF } from '../engine/appKnowledge';
 import { pipeline, TextStreamer, InterruptableStoppingCriteria, env } from '@huggingface/transformers';
 
 /* ---------------------------------------------------------------- message protocol */
@@ -23,8 +23,12 @@ export interface AiChatMessage {
 export interface AiContext {
   /** Live V8 simulation readings: only sent when the question is about the simulation */
   telemetry?: string;
-  /** Short reference notes retrieved from the offline knowledge base */
+  /** Short reference notes retrieved from the offline knowledge base (may include numbers computed from the simulator code) */
   facts?: string;
+  /** Technical Binder / app-manual excerpts retrieved for this question (lightweight RAG), each tagged with its section */
+  binder?: string;
+  /** Defense mode: the student is explaining the project, so the answer must stay grounded in the binder excerpts */
+  defense?: boolean;
 }
 
 export type AiWorkerRequest =
@@ -69,14 +73,22 @@ const SYSTEM_PROMPT =
   'Write plain text only: no markdown, no LaTeX; write formulas like η = 1 − r^(1−γ). For code, give a short plain code snippet.\n\n' +
   APP_PROMPT_FACTS;
 
+const DEFENSE_RULES =
+  'DEFENSE MODE: the student is preparing to defend this project in front of a teacher. Answer in 3 to 6 short lines. ' +
+  'Copy formulas, constants and numbers exactly as written in the BINDER EXCERPTS or the LIVE SIMULATION; if a value is not there, say it is not in the binder instead of inventing it. ' +
+  'Name the binder section you used (for example "Section 2.3"). Never change a formula. If asked to defend a claim that the numbers contradict, say so politely and explain what the numbers show.';
+
 function buildSystemMessage(context: AiContext): AiChatMessage {
-  let content = SYSTEM_PROMPT;
+  // With binder excerpts the context window is tight (small models): use the short app summary instead of the long one
+  let content = context.binder ? SYSTEM_PROMPT.replace(APP_PROMPT_FACTS, '') + APP_PROMPT_FACTS_BRIEF : SYSTEM_PROMPT;
+  if (context.defense) content += `\n\n${DEFENSE_RULES}`;
   if (context.telemetry) {
     content +=
       '\n\nLIVE V8 ENGINE SIMULATION (the numbers the student is looking at right now; use them when the question is about the engine or simulation, and never invent other numbers):\n' +
       context.telemetry;
   }
   if (context.facts) content += `\n\nREFERENCE NOTES (use if relevant):\n${context.facts}`;
+  if (context.binder) content += `\n\nBINDER EXCERPTS (Group 6 Technical Binder and app manual; authoritative, answer from these):\n${context.binder}`;
   return { role: 'system', content };
 }
 
@@ -186,7 +198,7 @@ async function generate(id: number, messages: AiChatMessage[], context: AiContex
     await generator([buildSystemMessage(context), ...messages], {
       max_new_tokens: maxNewTokens,
       do_sample: false, // deterministic: physics answers should not vary run to run
-      repetition_penalty: 1.15,
+      repetition_penalty: context.defense ? 1.05 : 1.15, // formulas and numbers legitimately repeat in defense answers
       streamer,
       stopping_criteria: stopping,
     });

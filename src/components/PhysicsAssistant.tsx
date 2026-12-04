@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Download, Send, Square, X, Wifi, WifiOff, Cpu, BookOpen, AlertTriangle, Volume2, VolumeX } from 'lucide-react';
+import { Bot, Download, Send, Square, X, Wifi, WifiOff, Cpu, BookOpen, AlertTriangle, Volume2, VolumeX, ShieldCheck } from 'lucide-react';
 import { EngineParams } from '../engine/engineParams';
 import {
   ChatTurn,
   QUICK_ASKS,
+  answerBinderExact,
   answerDeterministic,
   answerOffline,
   buildTelemetry,
@@ -30,7 +31,9 @@ interface ChatMessage {
   id: number;
   role: 'user' | 'assistant';
   content: string;
-  source?: 'model' | 'knowledge-base' | 'calculator';
+  source?: 'model' | 'knowledge-base' | 'calculator' | 'binder';
+  /** The language model answered with Technical Binder excerpts in its prompt */
+  grounded?: boolean;
   streaming?: boolean;
 }
 
@@ -46,7 +49,7 @@ const WELCOME: ChatMessage = {
   source: 'knowledge-base',
   content:
     'Hi! I am the Physics Engine Lab tutor. I can see your live engine settings (RPM, heat input, displacement, material) and explain the thermodynamics behind them. ' +
-    'Tap a question below or type your own. I work offline.',
+    'I also know every section of our Technical Binder, so try the gold Defense chips to rehearse your presentation. I work offline.',
 };
 
 /**
@@ -175,9 +178,10 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
     (id: number, text: string, done: () => void) => {
       const words = text.split(/(\s+)/);
       let i = 0;
+      const step = Math.max(6, Math.ceil(words.length / 140)); // long binder answers stream in about 3.5 s
       kbTimerRef.current = window.setInterval(() => {
-        const chunk = words.slice(i, i + 6).join('');
-        i += 6;
+        const chunk = words.slice(i, i + step).join('');
+        i += step;
         patchMessage(id, (m) => ({ content: m.content + chunk }));
         if (i >= words.length) {
           if (kbTimerRef.current !== null) window.clearInterval(kbTimerRef.current);
@@ -208,18 +212,20 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
       const botId = idRef.current++;
       // Calculator / unit conversions are exact, so they never go through the small language model
       const exact = answerDeterministic(question);
-      const useModel = status.phase === 'ready' && !exact;
+      // Binder summary / section walk-through / roster come straight from the binder text (exact, no model needed)
+      const exactBinder = exact ? null : answerBinderExact(question, telemetry);
+      const useModel = status.phase === 'ready' && !exact && !exactBinder;
       if (autoSpeakRef.current) getSpeaker().start(botId);
       setMessages((prev) => [
         ...prev,
         { id: userId, role: 'user', content: question },
-        { id: botId, role: 'assistant', content: '', streaming: true, source: useModel ? 'model' : exact ? 'calculator' : 'knowledge-base' },
+        { id: botId, role: 'assistant', content: '', streaming: true, source: useModel ? 'model' : exact ? 'calculator' : exactBinder ? 'binder' : 'knowledge-base' },
       ]);
 
       const fallback = () => {
         if (autoSpeakRef.current) getSpeaker().start(botId); // the text restarts, so restart the voice too
-        patchMessage(botId, { content: '', source: exact ? 'calculator' : 'knowledge-base', streaming: true });
-        streamKnowledgeBase(botId, answerOffline(question, telemetry), () => setBusy(false));
+        patchMessage(botId, { content: '', source: exact ? 'calculator' : exactBinder ? 'binder' : 'knowledge-base', grounded: false, streaming: true });
+        streamKnowledgeBase(botId, answerOffline(question, telemetry, p), () => setBusy(false));
       };
 
       if (!useModel) {
@@ -227,12 +233,13 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
         return;
       }
       try {
-        const req = buildTutorRequest(question, telemetry, history);
+        const req = buildTutorRequest(question, telemetry, history, p);
+        if (req.grounded) patchMessage(botId, { grounded: true });
         const text = await getClient().generate(
           req.messages,
           req.context,
           (tok) => patchMessage(botId, (m) => ({ content: m.content + tok })),
-          256
+          req.maxNewTokens
         );
         patchMessage(botId, (m) => ({ streaming: false, content: m.content.trim() ? m.content : text || 'I could not produce an answer. Please try rephrasing.' }));
         setBusy(false);
@@ -460,7 +467,15 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
                 {m.streaming && m.content && <span className="inline-block w-1.5 h-3.5 ml-0.5 align-middle bg-accent animate-pulse" aria-hidden="true" />}
                 {m.role === 'assistant' && m.source && m.id !== 0 && !m.streaming && (
                   <div className="mt-1.5 text-[10px] uppercase tracking-wider text-fg-muted">
-                    {m.source === 'model' ? 'AI model · small model, double-check numbers' : m.source === 'calculator' ? 'Built-in calculator' : 'Offline knowledge base'}
+                    {m.source === 'model'
+                      ? m.grounded
+                        ? 'AI model · grounded in Technical Binder excerpts, double-check numbers'
+                        : 'AI model · small model, double-check numbers'
+                      : m.source === 'calculator'
+                        ? 'Built-in calculator'
+                        : m.source === 'binder'
+                          ? 'Technical Binder · offline'
+                          : 'Offline knowledge base'}
                   </div>
                 )}
                 {m.role === 'assistant' && ttsSupported && !m.streaming && m.content && (
@@ -487,8 +502,13 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
               type="button"
               disabled={busy}
               onClick={() => void ask(q.question)}
-              className="shrink-0 min-h-[36px] px-3 rounded-full border border-line-strong bg-raised hover:bg-raised-hover text-xs text-fg-soft hover:text-fg disabled:opacity-40 whitespace-nowrap"
+              className={`shrink-0 min-h-[36px] px-3 rounded-full border text-xs disabled:opacity-40 whitespace-nowrap inline-flex items-center gap-1.5 ${
+                q.defense
+                  ? 'border-accent/60 bg-accent/10 text-accent hover:bg-accent/20 font-semibold'
+                  : 'border-line-strong bg-raised hover:bg-raised-hover text-fg-soft hover:text-fg'
+              }`}
             >
+              {q.defense && <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />}
               {q.label}
             </button>
           ))}

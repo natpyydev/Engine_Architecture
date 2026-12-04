@@ -7,11 +7,21 @@
  *                             is not downloaded yet, or fails). It reads the live simulation numbers.
  * Formulas are plain Unicode text on purpose (the small model and the chat bubbles do not render LaTeX).
  */
-import { EngineParams, DEFAULT_ENGINE_PARAMS, getDerivedGeometry } from './engineParams';
+import { EngineParams, DEFAULT_ENGINE_PARAMS, CylinderMaterialId, getDerivedGeometry } from './engineParams';
 import { getCycleSummary, getOperatingPoint, GAMMA, WALL_MODEL } from './thermodynamics';
 import { getCylinderMaterial } from './cylinderMaterials';
 import { tryConversion, tryMath } from './safeMath';
-import { APP_FEATURES, APP_GESTURES, APP_IDENTITY, APP_PRESETS, APP_THEMES } from './appKnowledge';
+import {
+  APP_ENTRIES,
+  APP_FEATURES,
+  APP_GESTURES,
+  APP_IDENTITY,
+  APP_PRESETS,
+  APP_THEMES,
+  BINDER_ENTRIES,
+  BINDER_OVERVIEW,
+  BINDER_SECTION_TITLES,
+} from './appKnowledge';
 
 /* ------------------------------------------------------------------ telemetry */
 
@@ -129,6 +139,14 @@ export interface KnowledgeTopic {
   keywords: string[];
   /** Short, factual text (also fed to the language model) */
   text: string;
+  /** Where the topic comes from (default 'physics') */
+  source?: 'physics' | 'binder' | 'app';
+  /** Binder section 1..6 (0 / undefined = not section-specific) */
+  section?: number;
+  /** Human-readable location, e.g. "Section 2.4, Table 2.5" */
+  ref?: string;
+  /** Reference ids a question can name ("2.4", "table 2.5") */
+  refs?: string[];
 }
 
 export const KNOWLEDGE_TOPICS: KnowledgeTopic[] = [
@@ -424,20 +442,148 @@ export const KNOWLEDGE_TOPICS: KnowledgeTopic[] = [
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9%\s-]/g, ' ');
 
-/** Ranks the topics for a question by keyword overlap. */
-export function retrieveKnowledge(question: string, max = 3): KnowledgeTopic[] {
+/** Everything searchable: physics topics + Technical Binder entries + app manual (the old duplicated app-* topics are superseded). */
+const SUPERSEDED = new Set(['app-gestures', 'app-features', 'app-themes', 'app-presets']);
+const CORPUS: KnowledgeTopic[] = [
+  ...KNOWLEDGE_TOPICS.filter((t) => !SUPERSEDED.has(t.id)).map((t) => ({ ...t, source: (t.id.startsWith('app-') ? 'app' : 'physics') as 'app' | 'physics' })),
+  ...[...BINDER_ENTRIES, ...APP_ENTRIES].map((e) => ({
+    id: e.id,
+    title: e.title,
+    keywords: e.keywords,
+    text: e.text,
+    source: e.source,
+    section: e.section,
+    ref: e.ref,
+    refs: e.refs,
+  })),
+];
+
+const STOP = new Set(
+  'a an the of to is are was were be been do does did how what why when which who whom can could would should i me my our we you your it its in on at for with and or but if then than this that these those about into from by as not no please explain tell give show us make made using use'.split(' ')
+);
+const stem = (w: string): string => (w.length > 4 ? w.replace(/(ing|ed|es|s)$/, '') : w);
+const tokenize = (text: string): string[] =>
+  norm(text)
+    .split(/\s+/)
+    .filter((w) => w && !STOP.has(w))
+    .map(stem);
+
+/** Light query expansion: related stems that the binder text uses for the same idea. */
+const SYNONYMS: Record<string, string[]> = {
+  deriv: ['derivation', 'equation', 'step'],
+  derive: ['derivation', 'equation', 'step'],
+  prove: ['derivation', 'proof', 'check'],
+  defend: ['assumption', 'limit', 'check', 'reason'],
+  justify: ['assumption', 'check', 'reason'],
+  assum: ['assumption', 'constant'],
+  assume: ['assumption', 'constant'],
+  overheat: ['wall', 'margin', 'limit', 'temperature'],
+  cooler: ['conductivity', 'wall'],
+  slower: ['conductivity', 'wall'],
+  faster: ['conductivity', 'wall'],
+  hotter: ['wall', 'temperature'],
+  formula: ['equation'],
+  equation: ['formula'],
+  value: ['constant'],
+  cost: ['peso', 'fuel'],
+  money: ['peso', 'cost'],
+  validate: ['check', 'consistency', 'hand'],
+  accuracy: ['check', 'consistency'],
+  paper: ['binder'],
+  doc: ['binder'],
+  result: ['data', 'table'],
+};
+
+interface IndexedDoc {
+  t: KnowledgeTopic;
+  tf: Map<string, number>;
+  len: number;
+}
+let index: { docs: IndexedDoc[]; df: Map<string, number>; avgLen: number } | null = null;
+
+function buildIndex() {
+  const df = new Map<string, number>();
+  const docs: IndexedDoc[] = CORPUS.map((t) => {
+    const tf = new Map<string, number>();
+    const add = (words: string[], weight: number) => {
+      for (const w of words) tf.set(w, (tf.get(w) ?? 0) + weight);
+    };
+    add(tokenize(t.title), 3);
+    add(tokenize(t.keywords.join(' ')), 3);
+    add(tokenize(t.text), 1);
+    let len = 0;
+    tf.forEach((v, w) => {
+      len += v;
+      df.set(w, (df.get(w) ?? 0) + 1);
+    });
+    return { t, tf, len };
+  });
+  index = { docs, df, avgLen: docs.reduce((a, d) => a + d.len, 0) / docs.length };
+  return index;
+}
+
+/** "section 2", "2.4", "table 2.5" named in the question. */
+function parseRefs(question: string): { section: number | null; refs: Set<string> } {
+  const raw = question.toLowerCase();
+  const refs = new Set<string>();
+  for (const m of raw.matchAll(/\btable\s*(\d\.\d)\b/g)) refs.add(`table ${m[1]}`);
+  for (const m of raw.matchAll(/\b([1-6]\.[1-9])\b/g)) refs.add(m[1]);
+  const sec = /\b(?:section|sec)\s*([1-6])(?!\.\d)(?!\d)/.exec(raw);
+  return { section: sec ? Number(sec[1]) : null, refs };
+}
+
+export interface ScoredTopic {
+  topic: KnowledgeTopic;
+  score: number;
+}
+
+/**
+ * Scored retrieval: BM25-style term weighting over title / keywords / text, plus bonuses for whole keyword phrases,
+ * for the title, for an explicit "Section N" or "Table 2.4" in the question, and for binder-flavoured wording.
+ */
+export function scoreKnowledge(question: string, max = 3, minScore = 3): ScoredTopic[] {
+  const idx = index ?? buildIndex();
   const q = ` ${norm(question)} `;
-  const scored = KNOWLEDGE_TOPICS.map((t) => {
+  const qTokens = [...new Set(tokenize(question))];
+  const expanded = new Set(qTokens);
+  for (const w of qTokens) for (const e of SYNONYMS[w] ?? []) expanded.add(stem(e));
+  const { section, refs } = parseRefs(question);
+  const binderish = /\b(binder|our|group 6|section|table|defen[cs]e|paper|documented)\b/.test(q);
+  const N = idx.docs.length;
+  const k1 = 1.4;
+  const b = 0.6;
+
+  const scored = idx.docs.map((d) => {
     let score = 0;
-    for (const k of t.keywords) {
-      if (q.includes(` ${k} `) || q.includes(` ${k}s `) || (k.length > 4 && q.includes(k))) score += k.includes(' ') ? 3 : 2;
+    expanded.forEach((w) => {
+      const f = d.tf.get(w);
+      if (!f) return;
+      const df = idx.df.get(w) ?? 1;
+      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+      const weight = qTokens.includes(w) ? 1 : 0.45; // expanded synonyms count less than the user's own words
+      score += weight * idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + (b * d.len) / idx.avgLen)));
+    });
+    for (const k of d.t.keywords) {
+      const nk = norm(k).trim();
+      if (nk && (q.includes(` ${nk} `) || q.includes(` ${nk}s `))) score += nk.includes(' ') ? 4 : 2;
     }
-    if (q.includes(norm(t.title).trim())) score += 4;
-    return { t, score };
-  })
-    .filter((x) => x.score >= 2)
-    .sort((a, b) => b.score - a.score);
-  return scored.slice(0, max).map((x) => x.t);
+    if (q.includes(` ${norm(d.t.title).trim()} `)) score += 5;
+    if (d.t.source === 'binder' || d.t.source === 'app') {
+      if (section !== null && d.t.section === section) score += 14;
+      if (d.t.refs && d.t.refs.some((r) => refs.has(r))) score += 12;
+      if (binderish && d.t.source === 'binder') score += 2;
+    }
+    return { topic: d.t, score };
+  });
+  return scored
+    .filter((x) => x.score >= minScore)
+    .sort((a, c) => c.score - a.score)
+    .slice(0, max);
+}
+
+/** Ranks the topics for a question (physics, binder and app manual together). */
+export function retrieveKnowledge(question: string, max = 3): KnowledgeTopic[] {
+  return scoreKnowledge(question, max).map((x) => x.topic);
 }
 
 /* ------------------------------------------------------------------ prompt for the language model */
@@ -459,16 +605,34 @@ export function isSimulationQuestion(question: string, history: ChatTurn[] = [])
   return q.trim().split(/\s+/).length <= 4 && !!lastUser && SIM_WORDS.test(` ${norm(lastUser.content)} `);
 }
 
-/** What the worker needs for one question: chat turns plus optional context (the worker owns the system prompt). */
-export function buildTutorRequest(question: string, t: SimTelemetry, history: ChatTurn[]) {
-  const facts = retrieveKnowledge(question, 2)
-    .map((k) => `- ${k.title}: ${k.text}`)
-    .join('\n');
-  const messages = [...history.slice(-4).map((m) => ({ role: m.role, content: m.content.slice(0, 600) })), { role: 'user' as const, content: question }];
-  const context: { telemetry?: string; facts?: string } = {};
-  if (isSimulationQuestion(question, history)) context.telemetry = telemetryToPrompt(t);
+/**
+ * What the worker needs for one question (lightweight RAG): chat turns plus context. The context carries the live
+ * telemetry, the top-scoring Technical Binder / app excerpts and, for defense questions, numbers computed from the
+ * simulator code, so the small on-device model copies formulas instead of inventing them.
+ */
+export function buildTutorRequest(question: string, t: SimTelemetry, history: ChatTurn[], params?: EngineParams) {
+  const hits = scoreKnowledge(question, 4);
+  const intent = detectBinderIntent(question);
+  const binderHits = hits.filter((h) => h.topic.source !== 'physics');
+  const defense = !!intent || binderHits.length > 0;
+  const physics = hits
+    .filter((h) => h.topic.source === 'physics')
+    .slice(0, defense ? 1 : 2)
+    .map((h) => `- ${h.topic.title}: ${defense ? h.topic.text.slice(0, 420) : h.topic.text}`);
+  const computed: string[] = [];
+  if (intent?.kind === 'defend-material') computed.push(`COMPUTED FROM THE SIMULATOR CODE: ${materialComparisonLine(t, params)}`);
+  if (intent && intent.kind !== 'summary' && intent.kind !== 'section' && intent.kind !== 'team') computed.push(binderCaseNote(t));
+  const facts = [...computed, ...physics].join('\n');
+  const turns = defense ? 3 : 4;
+  const cut = defense ? 400 : 600;
+  const messages = [...history.slice(-turns).map((m) => ({ role: m.role, content: m.content.slice(0, cut) })), { role: 'user' as const, content: question }];
+  const context: { telemetry?: string; facts?: string; binder?: string; defense?: boolean } = {};
+  if (defense || isSimulationQuestion(question, history)) context.telemetry = telemetryToPrompt(t);
   if (facts) context.facts = facts;
-  return { messages, context };
+  const binder = formatExcerpts(binderHits, 1500, 640);
+  if (binder) context.binder = binder;
+  if (defense) context.defense = true;
+  return { messages, context, maxNewTokens: defense ? 320 : 256, grounded: !!binder };
 }
 
 /* ------------------------------------------------------------------ offline rule-based answers */
@@ -538,6 +702,329 @@ function powerAnswer(t: SimTelemetry): string {
   );
 }
 
+/* ------------------------------------------------------------------ binder-aware synthesis (defense mode) */
+
+const f0 = (x: number) => x.toFixed(0);
+const f1 = (x: number) => x.toFixed(1);
+
+function paramsFor(t: SimTelemetry, params?: EngineParams): EngineParams {
+  return params ?? { ...DEFAULT_ENGINE_PARAMS, heatInputPct: t.heatInputPct };
+}
+
+/** One line with the numbers the student is looking at right now. */
+function liveLine(t: SimTelemetry): string {
+  const state = t.wallStatus === 'ok' ? 'within limit' : t.wallStatus === 'hot' ? 'near limit' : 'OVERHEATING';
+  return (
+    `Live simulation now: ${f0(t.rpm)} rpm, Q_in ${f0(t.heatInputPct)}% (${f0(t.qInJ)} J), ${t.displacementL.toFixed(2)} L, ${t.materialLabel} (k = ${t.conductivityWmK}), ` +
+    `η = ${pct(t.etaIndicated)}, W_net = ${f0(t.netWorkJ)} J, power ${f1(t.powerKw)} kW, wall ${f0(t.wallTempC)} °C (limit ${f0(t.maxServiceTempC)} °C, ${state}).`
+  );
+}
+
+/** Tells the student whether the live settings are the binder's Test Case 1 (baseline) or Test Case 2 (stress). */
+function binderCaseNote(t: SimTelemetry): string {
+  const dispOk = Math.abs(t.displacementL - 4.97) < 0.03;
+  if (dispOk && t.heatInputPct === 100 && t.materialLabel === 'Aluminum Alloy')
+    return 'These settings are exactly the binder’s Test Case 1 (Table 2.5): the binder gives Q_in 2,204 J, W_net 837 J, η 38.0%, wall 529 K.';
+  if (dispOk && t.heatInputPct === 150 && t.materialLabel === 'Titanium')
+    return 'These settings are exactly the binder’s Test Case 2 (Table 2.6): Q_in 3,306 J, W_net 1,304 J, η 39.4%, wall 1,037 K, margin −184 K (OVERHEATING).';
+  return `Compared with the binder baseline (Table 2.5: Q_in 2,204 J, W_net 837 J, η 38.0%), your engine differs in: ${
+    [
+      t.heatInputPct !== 100 ? `heat input ${f0(t.heatInputPct)}%` : '',
+      !dispOk ? `displacement ${t.displacementL.toFixed(2)} L` : '',
+      t.materialLabel !== 'Aluminum Alloy' ? t.materialLabel : '',
+    ]
+      .filter(Boolean)
+      .join(', ') || 'nothing'
+  }.`;
+}
+
+interface MaterialRow {
+  label: string;
+  k: number;
+  limitK: number;
+  wallK: number;
+  marginK: number;
+  fluxKw: number;
+  eta: number;
+  lossF: number;
+  rw: number;
+  dL: number;
+}
+
+/** Same code path as the Results panel, evaluated for any material at the current heat input and displacement. */
+function materialRow(p: EngineParams, id: CylinderMaterialId): MaterialRow {
+  const s = getCycleSummary({ ...p, material: id });
+  const m = getCylinderMaterial(id);
+  return {
+    label: m.label,
+    k: m.conductivityWmK,
+    limitK: m.maxServiceTempK,
+    wallK: s.wall.wallTempK,
+    marginK: s.wall.marginK,
+    fluxKw: s.wall.heatFluxKWm2,
+    eta: s.etaIndicated,
+    lossF: s.lossFraction,
+    rw: 1 / WALL_MODEL.gasSideH + WALL_MODEL.wallThicknessM / m.conductivityWmK + 1 / WALL_MODEL.coolantH,
+    dL: s.wall.boreGrowthMm,
+  };
+}
+
+const signed = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(0)}`;
+const rowText = (r: MaterialRow) =>
+  `${r.label}: k = ${r.k}, R_w = ${(r.rw * 1000).toFixed(3)}×10⁻³ m²K/W, heat flux ${f0(r.fluxKw)} kW/m², wall ${f0(r.wallK)} K (${f0(r.wallK - 273.15)} °C), limit ${f0(r.limitK)} K, margin ${signed(r.marginK)} K, η ${pct(r.eta)}, ΔL ${r.dL.toFixed(2)} mm.`;
+
+/** Computed comparison used by both the offline answer and the language model's prompt. */
+function materialComparisonLine(t: SimTelemetry, params?: EngineParams): string {
+  const p = paramsFor(t, params);
+  return `At ${f0(p.heatInputPct)}% heat and ${t.displacementL.toFixed(2)} L: ${rowText(materialRow(p, 'aluminum_alloy'))} ${rowText(materialRow(p, 'titanium'))}`;
+}
+
+function defendMaterialAnswer(t: SimTelemetry, params?: EngineParams): string {
+  const p = paramsFor(t, params);
+  const al = materialRow(p, 'aluminum_alloy');
+  const ti = materialRow(p, 'titanium');
+  const alSafer = al.marginK >= ti.marginK;
+  return (
+    `DEFENSE: Aluminum Alloy vs Titanium (binder Section 5.4, Tables 2.3 and 5.2)\n\n` +
+    `Claim (Aluminum heats up less): its wall stays cooler because its conductivity is 21 times higher (k = 150 vs 7 W/m·K). ` +
+    `Careful wording: "overheating" means the wall passes that material's own limit (Aluminum 573 K, Titanium 853 K), so the binder defends it with the wall temperature and the margin, not the limit alone.\n\n` +
+    `1) Physics. Fourier: q″ = (T_gas,eff − 363) / (1/h_g + d/k + 1/h_c), then T_wall = T_gas,eff − q″/h_g, with h_g = 800, h_c = 4,000 W/(m²·K), d = 8 mm, T_gas,eff = 0.45 T_peak. ` +
+    `The d/k term is 0.053×10⁻³ m²K/W for Aluminum but 1.143×10⁻³ for Titanium, so Titanium blocks heat flow, the gas-side film carries a smaller temperature drop and the wall settles much hotter.\n\n` +
+    `2) Your live numbers.\n▸ ${rowText(al)}\n▸ ${rowText(ti)}\n` +
+    `${alSafer ? 'Aluminum is farther from its limit right now' : 'Titanium has the larger margin right now (its limit is 280 K higher)'}: margin ${signed(al.marginK)} K vs ${signed(ti.marginK)} K.\n\n` +
+    `3) Binder evidence. At 100% heat: Aluminum wall 529 K (+44 K) vs Titanium 812 K (+41 K), so both are close to their limits, but Titanium's wall is 283 K hotter. At 135% both overheat (Aluminum −15 K). ` +
+    `At 150% heat: Aluminum 613 K (−40 K) vs Titanium 1,037 K (−184 K, Test Case 2), so Titanium overheats far worse. Titanium trades this for higher η (41.6% vs 38.0%) because less heat escapes.\n\n` +
+    `4) Real-engine link: aluminum parts are cooled well; titanium is used only where low weight and strength justify the heat problem. Limitation: wall limits are practical service values, and the loss model is one lumped fraction (Section 5.5).`
+  );
+}
+
+function defendModelAnswer(t: SimTelemetry, params?: EngineParams): string {
+  const p = paramsFor(t, params);
+  const row = materialRow(p, p.material);
+  const thetaNote = `f_loss = 0.20 + 0.15 θ = ${f1(t.lossFraction * 100)} % now (binder baseline 35.0 %), η = η_Otto (1 − f_loss) = ${pct(t.etaOtto)} × ${pct(1 - t.lossFraction)} = ${pct(t.etaIndicated)}.`;
+  return (
+    `DEFENSE: our material and heat-loss model (binder Sections 2.2, 2.3, 2.5 and 5.5)\n\n` +
+    `Why it is physically sound\n▸ Wall: steady 1-D conduction in series with two convection films, q″ = (T_gas,eff − T_coolant) / (1/h_g + d/k + 1/h_c); this is Fourier's law Q/t = kAΔT/d per unit area with real engine-scale coefficients (h_g 800, h_c 4,000 W/m²K, d 8 mm, coolant 363 K).\n` +
+    `▸ Material enters through k, α and a service limit (Table 2.3), so Control 3 changes wall temperature, heat flux, margin, ΔL and η together.\n` +
+    `▸ Heat loss: one lumped fraction f_loss = 0.20 + 0.15 θ scaled by gas temperature and by R_Al/R_mat; the constants were chosen so the baseline η is 38.0%, a typical gasoline-engine value.\n\n` +
+    `Your engine now\n▸ ${rowText(row)}\n▸ ${thetaNote}\n\n` +
+    `Evidence it works: hand calculation matches the applet in 22 of 22 values (Table 2.7); First Law Q_in − Q_out = W_net; P–V loop area = W_net (837.4 J); P_peak/T_peak equals P_comp/T_start (0.03775 bar/K); torque 533 vs published 540 N·m; fuel use 227 g/kWh (typical 210 to 260).\n\n` +
+    `Honest limits (Section 5.5): full load only, volumetric efficiency 100%, h_g/h_c and loss constants are assumed, heat above 100% is a what-if, indicated (not brake) power. ${binderCaseNote(t)}`
+  );
+}
+
+function ottoEquationsAnswer(t: SimTelemetry): string {
+  const h = t.heatInputPct / 100;
+  return (
+    `OUR OTTO-CYCLE EQUATIONS (binder Section 2.2, Table 2.2), with your live numbers\n\n` +
+    `1) Ideal efficiency: η_Otto = 1 − r_c^(1−γ) = 1 − ${t.compressionRatio}^(1−${GAMMA}) = ${pct(t.etaOtto)} (γ = ${GAMMA}).\n` +
+    `2) Heat in: m_air = p_int (V_c + V_d)/(R T_int) with p_int = 1.02 bar, T_int = 310 K, R = 287; m_f = h m_air / 14.7; Q_in = m_f × 44 MJ/kg × 0.95 = ${f0(t.qInJ)} J (h = ${h.toFixed(2)}).\n` +
+    `3) Constant-volume heating: T_peak = 800 + 1900 h = ${f0(800 + 1900 * h)} K; P_comp = 1.02 × ${t.compressionRatio}^γ; P_peak = P_comp × T_peak/800 = ${f0(t.peakPressureBar)} bar.\n` +
+    `4) Heat loss: f_loss = 0.20 + 0.15 θ = ${pct(t.lossFraction)}; η = η_Otto (1 − f_loss) = ${pct(t.etaIndicated)}.\n` +
+    `5) Work and heat: W_net = η Q_in = ${f0(t.netWorkJ)} J; Q_out = Q_in − W_net = ${f0(t.qOutJ)} J (First Law, ΔU = 0 over a cycle).\n` +
+    `6) Power and torque: P = W_net × 8 × rpm/120 = ${f1(t.powerKw)} kW at ${f0(t.rpm)} rpm; T = 8 W_net/(4π) = ${f0(t.torqueNm)} N·m.\n\n` +
+    `${binderCaseNote(t)}`
+  );
+}
+
+function deriveEfficiencyAnswer(t: SimTelemetry): string {
+  return (
+    `HOW WE DERIVED THERMAL EFFICIENCY (binder Sections 2.1, 2.2 and 2.4)\n\n` +
+    `Step 1, First Law over one cycle: ΔU = Q − W = 0, so W_net = Q_in − Q_out.\n` +
+    `Step 2, definition: η = W_net/Q_in = 1 − Q_out/Q_in (heat-engine law η = 1 − Q_C/Q_H).\n` +
+    `Step 3, ideal Otto (standard steps; the binder states the result): heat added and rejected at constant volume, Q_in = m c_v (T3 − T2) and Q_out = m c_v (T4 − T1); the adiabatic strokes give T2/T1 = T3/T4 = r_c^(γ−1), so η_Otto = 1 − r_c^(1−γ) = 1 − ${t.compressionRatio}^(−${(GAMMA - 1).toFixed(2)}) = ${pct(t.etaOtto)}.\n` +
+    `Step 4, real heat loss through the wall: η = η_Otto (1 − f_loss), f_loss = 0.20 + 0.15 θ. Baseline: f_loss = 0.350, so η = 0.5845 × 0.650 = 38.0% (binder Test Case 1).\n` +
+    `Step 5, work and check: W_net = η Q_in = 837.4 J, Q_out = 1,366.6 J, and 1 − 1,366.6/2,204.0 = 38.0% again.\n\n` +
+    `Your engine now: η_Otto ${pct(t.etaOtto)} × (1 − ${pct(t.lossFraction)}) = ${pct(t.etaIndicated)}; W_net = ${f0(t.netWorkJ)} J = Q_in ${f0(t.qInJ)} J − Q_out ${f0(t.qOutJ)} J.`
+  );
+}
+
+function wallAssumptionsAnswer(t: SimTelemetry, params?: EngineParams): string {
+  const p = paramsFor(t, params);
+  const row = materialRow(p, p.material);
+  return (
+    `ASSUMPTIONS GROUP 6 MADE FOR WALL CONDUCTION (binder Sections 2.1, 2.3 and 5.5)\n\n` +
+    `1. Steady, one-dimensional heat flow through a flat wall of thickness d = 8 mm, in series with a gas-side film (h_g = 800 W/m²K) and a coolant-side film (h_c = 4,000 W/m²K): R_w = 1/h_g + d/k + 1/h_c.\n` +
+    `2. Effective (cycle-averaged) gas temperature = 0.45 × T_peak, because the gas is hot only briefly.\n` +
+    `3. Coolant at a constant 363 K.\n` +
+    `4. k, α and ρ are rounded handbook values; the maximum wall temperature is a practical service limit per material (Aluminum 573 K, Cast Iron 723 K, Forged Steel 873 K, Titanium 853 K).\n` +
+    `5. Heat loss is one lumped fraction f_loss = 0.20 + 0.15 θ (constants chosen so baseline η = 38.0%), not a full heat-release model.\n` +
+    `6. Thermal expansion ΔL = α L₀ ΔT is referenced to 298 K and to the bore diameter; full-load operation only.\n\n` +
+    `With your material now: ${rowText(row)}`
+  );
+}
+
+interface SectionInfo {
+  summary: string;
+  points: string[];
+  tie: (t: SimTelemetry) => string;
+}
+const SECTION_INFO: Record<number, SectionInfo> = {
+  1: {
+    summary: 'Identifies the project, the reference engine, the team and roles, and summarizes what the simulator does and its baseline result.',
+    points: [
+      'System: Physics Engine Lab, Category 1 (Mechanical Heat Engines & Cycles); reference Lexus LC 500 2UR-GSE, 5.0 L V8, 94.0 × 89.5 mm, 12.3:1, firing order 1-5-6-3-4-2-7-8.',
+      'Three controls: Heat Input Q_in (20% to 150%), Displacement (3.5 to 6.5 L), Cylinder Material (Aluminum, Cast Iron, Forged Steel, Titanium).',
+      'Baseline: Q_in 2,204 J, W_net 837 J, η 38.0%, Q_out 1,367 J; at 3,000 rpm 167.5 kW, 533 N·m, 51.3 L/h, ₱3,335/h.',
+      'Team: Longalong (leader and programmer), Diaz (physics), Cawaling (3D), Calabio (binder), Reformado (presenter).',
+    ],
+    tie: (t) => binderCaseNote(t),
+  },
+  2: {
+    summary: 'The physics core: governing equations, every programmed equation, constants and material properties, two hand-calculated test cases and consistency checks.',
+    points: [
+      'Four governing equations: ΔU = Q − W; Q/t = kAΔT/d; ΔL = αL₀ΔT; η = 1 − Q_C/Q_H (ideal Otto η = 1 − r_c^(1−γ)).',
+      'Table 2.2: geometry and slider-crank, air and fuel mass, Q_in, T_peak = 800 + 1900h, P_peak, f_loss, η, W_net, power/torque, wall model, fuel cost.',
+      'Tables 2.3 and 2.4: material k, α, ρ, limits; γ = 1.35, R = 287, LHV = 44 MJ/kg, h_g = 800, h_c = 4,000, d = 8 mm, ₱65.00/L.',
+      'Section 2.4: Test Case 1 (baseline) and Case 2 (150% heat, Titanium) match the applet on all 22 values; Section 2.5: First Law, P–V area, ideal gas, torque and SFC checks.',
+    ],
+    tie: (t) => `Your live numbers come from exactly these equations: η_Otto ${pct(t.etaOtto)}, f_loss ${pct(t.lossFraction)}, η ${pct(t.etaIndicated)}, W_net ${f0(t.netWorkJ)} J. ${binderCaseNote(t)}`,
+  },
+  3: {
+    summary: 'How the program is built: three layers (UI, physics, 3D), the main modules, the slider-crank mechanism and the procedural 3D engine.',
+    points: [
+      'One shared EngineParams object (bore, stroke, heat input, material) feeds the readouts, the P–V diagram and the 3D scene.',
+      'Modules: engineParams.ts, thermodynamics.ts, kinematics.ts, cylinderMaterials.ts, firingOrder.ts, V8Assembly.ts, FlowVisualizer.ts, materials.ts, EngineCanvas.tsx.',
+      'Slider-crank: r = S/2 = 44.75 mm, l = 151.0 mm, S = 89.5 mm; at 60° after TDC s = 27.4 mm.',
+      '3D engine built from code: 90° V block, 8 pistons and rods, 4-throw crossplane crank, 4 camshafts; views Normal, Cutaway, Exploded; flame and heat-map colours tied to the controls.',
+    ],
+    tie: (t) => `Your engine right now has bore ${f1(t.boreMm)} mm and stroke ${f1(t.strokeMm)} mm (${t.displacementL.toFixed(2)} L), so the crank radius is ${(t.strokeMm / 2).toFixed(2)} mm and the rod ${(151.0 + 44.75 - t.strokeMm / 2).toFixed(1)} mm.`,
+  },
+  4: {
+    summary: 'The applet user guide: screen layout, quick start and how each of the three controls maps from input to code to what changes on screen.',
+    points: [
+      'Left panel = controls in demo order, centre = 3D engine, right panel = results and the live P–V diagram.',
+      'Control 1 heatInputPct → getPeakCombustionTempK(), getCycleSummary(); Control 2 boreMm/strokeMm → getDerivedGeometry(); Control 3 material → getWallThermalState().',
+      'Other controls: Play/Pause, rpm 500 to 7,000, Animation speed (visual only), Normal/Cutaway/Exploded, mouse orbit/zoom/hover, Save image, Reset.',
+    ],
+    tie: (t) => `Right now Control 1 = ${f0(t.heatInputPct)}%, Control 2 = ${t.displacementL.toFixed(2)} L, Control 3 = ${t.materialLabel}, engine speed ${f0(t.rpm)} rpm.`,
+  },
+  5: {
+    summary: 'The data and analysis: four tables generated from the app’s own code, a technical analysis of each control, the peso cost analysis, limitations and the conclusion.',
+    points: [
+      'Table 5.1 heat input: 20% to 150% raises T_peak 1,180 to 3,650 K and P_peak 45 to 138 bar, but η falls 43.9% to 34.3% (f_loss 0.249 to 0.413).',
+      'Table 5.2 material: wall 529 K (Aluminum), 573 K (Cast Iron), 580 K (Forged Steel), 812 K (Titanium); Titanium η 41.6% but only +41 K margin; at 135% heat Aluminum and Titanium overheat.',
+      'Table 5.3 displacement: 3.5 to 6.5 L gives 118.0 to 219.1 kW with η = 38.0% and P_peak = 102 bar unchanged. Table 5.4: ₱19.91/kWh at baseline, ₱22.06 at 150% heat, ₱18.18 for Titanium.',
+      'Limitations (5.5): full load only, 100% volumetric efficiency, assumed constants, lumped heat loss, indicated power. Conclusion (5.6): the three controls act through three different laws; future work = part load, friction, heat-release model.',
+    ],
+    tie: (t) => `Your row: Q_in ${f0(t.qInJ)} J, W_net ${f0(t.netWorkJ)} J, η ${pct(t.etaIndicated)}, T_peak ${f0(t.peakTempK)} K, P_peak ${f0(t.peakPressureBar)} bar, wall ${f0(t.wallTempC + 273.15)} K.`,
+  },
+  6: {
+    summary: 'The honest AI-usage record: what AI was used for, the session log, the prompts, how the output was checked and the member sign-off.',
+    points: [
+      'Used Claude (Anthropic) between November 23 and 27, 2026 to customize an open-source simulator, write and debug code, check formulas, generate tables and draft the binder; no other AI tool.',
+      'Starting code: 3D Engine Lab by shuen-05 (MIT License); the three controls, wall/material model, pressure model, heat map, results and P–V panels and cost analysis were added.',
+      'Checks: ran the app after every change, 22/22 hand-vs-applet match, Section 5 tables from app code, Table 2.8 consistency checks.',
+      'Sign-off: all six members confirm correctness and that they can explain the simulator; teacher Rico P. Bantiles.',
+    ],
+    tie: () => 'Defense tip: be ready to say what the group decided and tested itself versus what the AI drafted.',
+  },
+};
+
+function sectionAnswer(n: number, t: SimTelemetry): string {
+  const info = SECTION_INFO[n];
+  const entries = BINDER_ENTRIES.filter((e) => e.section === n);
+  return (
+    `TECHNICAL BINDER, SECTION ${n}: ${BINDER_SECTION_TITLES[n].toUpperCase()}\n\n${info.summary}\n\n` +
+    info.points.map((x) => `▸ ${x}`).join('\n') +
+    `\n\nSubsections covered: ${entries.map((e) => e.ref.replace(/^Section /, '§')).join('; ')}.\n\n` +
+    `${info.tie(t)}\n${liveLine(t)}\n\nAsk for a table or subsection (for example "Table ${n}.${n === 2 ? '4' : '1'}") for the exact values.`
+  );
+}
+
+function binderSummaryAnswer(t: SimTelemetry): string {
+  return (
+    `SUMMARY OF OUR TECHNICAL BINDER\n\n${BINDER_OVERVIEW}\n\n` +
+    [1, 2, 3, 4, 5, 6].map((n) => `Section ${n}, ${BINDER_SECTION_TITLES[n]}: ${SECTION_INFO[n].summary}`).join('\n') +
+    `\n\nKey result: baseline η = 38.0%, W_net = 837 J per cylinder per cycle, 167.5 kW at 3,000 rpm; a 150% heat Titanium engine overheats (wall 1,037 K vs 853 K limit).\n` +
+    `${binderCaseNote(t)}\n${liveLine(t)}\n\nAsk "Explain Section 2" (or 1 to 6) for a deeper walk-through.`
+  );
+}
+
+function teamAnswer(): string {
+  const e = BINDER_ENTRIES.find((x) => x.id === 'b1-team');
+  return `GROUP 6 MEMBERS AND ROLES (binder Section 1)\n\n${e ? e.text.split(/(?<=\.) (?=\d\.)/).map((x) => `▸ ${x}`).join('\n') : ''}\n\nSchool: Muntinlupa National High School, Senior High STEM, Grade 12 STEM - Newton. Teacher: Rico P. Bantiles, Physics Teacher.`;
+}
+
+type Intent =
+  | { kind: 'summary' }
+  | { kind: 'section'; n: number }
+  | { kind: 'team' }
+  | { kind: 'derive' }
+  | { kind: 'wall-assumptions' }
+  | { kind: 'defend-material' }
+  | { kind: 'defend-model' }
+  | { kind: 'otto' };
+
+/** Recognises the defense-style questions that deserve a structured, binder-grounded answer. */
+export function detectBinderIntent(question: string): Intent | null {
+  const raw = question.toLowerCase();
+  const q = norm(question).replace(/\s+/g, ' ');
+  const has = (re: RegExp) => re.test(q);
+  if (has(/\b(alumin\w*)\b/) && has(/\btitanium\b/) && has(/\b(overheat\w*|hot\w*|cool\w*|slow\w*|fast\w*|why|defend|compare|better)\b/)) return { kind: 'defend-material' };
+  if (has(/\bassum\w*\b/) && has(/\b(wall|conduct\w*|heat transfer)\b/)) return { kind: 'wall-assumptions' };
+  if (has(/\b(deriv\w*|prove|proof|come from|where does)\b/) && has(/\b(efficien\w*|η|eta)\b/)) return { kind: 'derive' };
+  if (has(/\botto\b/) && has(/\b(equations?|formulas?|formulae)\b/)) return { kind: 'otto' };
+  if (has(/\b(defen[cs]e|justify|defend)\b/) && has(/\b(material|heat ?loss|loss model|wall|model)\b/)) return { kind: 'defend-model' };
+  const sec = /\b(?:section|sec)\s*([1-6])(?!\.\d)(?!\d)/.exec(raw);
+  if (sec && !has(/\btable\b/)) return { kind: 'section', n: Number(sec[1]) };
+  if (has(/\b(summar\w*|overview|outline|walk me through|what s in|what is in|contents?)\b/) && has(/\b(binder|paper|document|written)\b/)) return { kind: 'summary' };
+  if (has(/\btechnical binder\b/) && q.split(' ').length <= 4) return { kind: 'summary' };
+  if (has(/\b(members?|roles?|roster|team|leader|presenter|programmer|who (is|are|was|did))\b/) && has(/\b(group|binder|team|members?|roles?|roster|assigned)\b/) && !has(/\bgroup 6 (make|made|assum)/)) return { kind: 'team' };
+  return null;
+}
+
+/** Exact-lookup intents (summary, section walk-through, roster): answered straight from the binder, even when the language model is loaded. */
+export function answerBinderExact(question: string, t: SimTelemetry): string | null {
+  const intent = detectBinderIntent(question);
+  if (!intent) return null;
+  if (intent.kind === 'summary') return binderSummaryAnswer(t);
+  if (intent.kind === 'section') return sectionAnswer(intent.n, t);
+  if (intent.kind === 'team') return teamAnswer();
+  return null;
+}
+
+/** Structured offline answer for any binder intent or, failing that, for the best-matching binder / app entries. */
+function binderAnswer(question: string, t: SimTelemetry, params?: EngineParams): string | null {
+  const intent = detectBinderIntent(question);
+  if (intent) {
+    switch (intent.kind) {
+      case 'summary':
+        return binderSummaryAnswer(t);
+      case 'section':
+        return sectionAnswer(intent.n, t);
+      case 'team':
+        return teamAnswer();
+      case 'derive':
+        return deriveEfficiencyAnswer(t);
+      case 'wall-assumptions':
+        return wallAssumptionsAnswer(t, params);
+      case 'defend-material':
+        return defendMaterialAnswer(t, params);
+      case 'defend-model':
+        return defendModelAnswer(t, params);
+      case 'otto':
+        return ottoEquationsAnswer(t);
+    }
+  }
+  return null;
+}
+
+/** Binder / app excerpts for a question, formatted with their section reference. */
+function formatExcerpts(hits: ScoredTopic[], maxChars: number, perEntry: number): string {
+  let used = 0;
+  const out: string[] = [];
+  for (const h of hits) {
+    if (h.topic.source === 'physics') continue;
+    const body = h.topic.text.length > perEntry ? `${h.topic.text.slice(0, perEntry)}…` : h.topic.text;
+    const line = `[${h.topic.ref ?? h.topic.title}] ${h.topic.title}: ${body}`;
+    if (used + line.length > maxChars && out.length > 0) break;
+    out.push(line);
+    used += line.length;
+  }
+  return out.join('\n');
+}
+
 /* ---- conversation ---- */
 
 const JOKES = [
@@ -583,9 +1070,12 @@ export function answerDeterministic(question: string): string | null {
 }
 
 /** Rule-based answer that works with no model and no network. */
-export function answerOffline(question: string, t: SimTelemetry): string {
+export function answerOffline(question: string, t: SimTelemetry, params?: EngineParams): string {
   const det = answerDeterministic(question);
   if (det) return det;
+  // Binder / defense questions first: they mention words ("Group 6", "why", "wall") that the generic rules below would grab
+  const binder = binderAnswer(question, t, params);
+  if (binder) return binder;
   const chat = conversationAnswer(question, t);
   if (chat) return chat;
 
@@ -604,7 +1094,14 @@ export function answerOffline(question: string, t: SimTelemetry): string {
   if (has('moss green', 'red room', 'deep space', 'ultra theme', 'christmas', ' theme')) return APP_THEMES;
   if (/\b(shortcuts?|keyboard|gearbox|presentation mode|auto-?orbit|slow motion|view modes?|features?|bgm|text to speech)\b/.test(q)) return APP_FEATURES;
 
-  const hits = retrieveKnowledge(question, 2);
+  const scored = scoreKnowledge(question, 3);
+  const hits = scored.map((x) => x.topic);
+  const fromBinder = scored.filter((x) => x.topic.source !== 'physics').slice(0, 2);
+  if (fromBinder.length > 0 && fromBinder[0].topic.source === 'binder') {
+    const body = fromBinder.map((x) => `▸ ${x.topic.ref ?? 'Binder'}: ${x.topic.title}\n${x.topic.text}`).join('\n\n');
+    const more = scored.filter((x) => !fromBinder.includes(x)).map((x) => x.topic.ref ?? x.topic.title);
+    return `FROM OUR TECHNICAL BINDER\n\n${body}${more.length ? `\n\nAlso related: ${more.join('; ')}.` : ''}\n\n${liveLine(t)}`;
+  }
   if (hits.length === 0) {
     return (
       "That one is outside my built-in notes, and I'd rather not guess. " +
@@ -612,13 +1109,17 @@ export function answerOffline(question: string, t: SimTelemetry): string {
       `Meanwhile I can help with: thermodynamics and the Otto cycle, your live engine readings, forces and energy, electricity, waves, gases, materials, chemistry basics, math and unit conversions. Try "help" to see examples.`
     );
   }
-  const body = hits.map((k) => `${k.title}\n${k.text}`).join('\n\n');
+  const body = hits.slice(0, 2).map((k) => `${k.title}\n${k.text}`).join('\n\n');
   const extra = hits[0].id === 'efficiency' ? `\n\nYour engine right now: η_Otto = ${pct(t.etaOtto)}, indicated efficiency = ${pct(t.etaIndicated)}.` : '';
   return body + extra;
 }
 
 /** Quick-ask chips shown in the assistant drawer. */
-export const QUICK_ASKS: { label: string; question: string }[] = [
+export const QUICK_ASKS: { label: string; question: string; defense?: boolean }[] = [
+  { label: 'Summarize our Technical Binder', question: 'Summarize our Technical Binder.', defense: true },
+  { label: 'Explain our Otto Cycle equations', question: 'Explain our Otto Cycle equations from the binder with my current numbers.', defense: true },
+  { label: 'Defend our material & heat loss model', question: 'Defend our material and heat loss model.', defense: true },
+  { label: 'Explain AR Hand Controls', question: 'Explain AR Hand Controls.', defense: true },
   { label: 'Why did my efficiency drop?', question: 'Why did my efficiency drop?' },
   { label: 'Otto cycle at my RPM', question: 'Explain the Otto cycle at my current RPM.' },
   { label: '1st & 2nd Law', question: 'Explain the First and Second Laws of Thermodynamics for this engine.' },

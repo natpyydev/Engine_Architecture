@@ -251,52 +251,76 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Christmas: deep pine-evergreen surfaces, crimson + gold accents,    */
-/* snow-white text.                                                    */
+/* Christmas: snowy midnight-navy winter night, warm gold glow,        */
+/* festive crimson touches, snow-white text, moon + stars + snow hills. */
 /* ------------------------------------------------------------------ */
 :root[data-theme='christmas'] {
   color-scheme: dark;
-  --c-app: 7 20 14; /* #07140e */
-  --c-panel: 9 26 18;
-  --c-raised: 16 42 29; /* #102a1d */
-  --c-raised-hover: 26 64 44;
-  --c-line: 120 38 40; /* crimson-tinted border */
-  --c-line-strong: 190 140 40; /* gold border */
+  --c-app: 7 13 36; /* #070d24 midnight navy */
+  --c-panel: 10 17 46;
+  --c-raised: 19 29 72;
+  --c-raised-hover: 31 45 102;
+  --c-line: 44 60 118; /* frosty blue border */
+  --c-line-strong: 96 112 176;
   --c-fg: 255 255 255; /* snow white */
-  --c-fg-soft: 232 242 236;
-  --c-fg-muted: 170 200 182;
-  --c-fg-faint: 150 184 164;
+  --c-fg-soft: 226 234 255;
+  --c-fg-muted: 160 175 215;
+  --c-fg-faint: 146 161 203;
   --c-brand: 185 28 28;
-  --c-accent: 251 191 36; /* #fbbf24 gold */
-  --c-warm: 239 68 68; /* #ef4444 festive crimson */
+  --c-accent: 251 191 36; /* #fbbf24 warm gold */
+  --c-warm: 252 165 100; /* lantern amber */
   --c-good: 110 231 183;
   --c-bad: 248 113 113;
-  --c-rose: 239 68 68;
+  --c-rose: 239 68 68; /* #ef4444 festive crimson sliders */
 }
 :root[data-theme='christmas'] body,
 :root[data-theme='christmas'] #root,
 :root[data-theme='christmas'] .bg-app {
-  background-color: #07140e;
+  background-color: #070d24;
   background-image:
-    radial-gradient(ellipse 60% 45% at 78% 18%, rgb(251 191 36 / 0.07), transparent 70%),
-    radial-gradient(ellipse 120% 90% at 50% 38%, #102a1d 0%, #0a1f15 46%, #05100b 100%);
+    /* snowy ground glow along the bottom */
+    radial-gradient(ellipse 85% 16% at 50% 106%, rgb(214 228 255 / 0.34), transparent 72%),
+    /* moon halo, top right */
+    radial-gradient(circle at 84% 9%, rgb(255 244 214 / 0.2) 0, rgb(255 236 190 / 0.08) 7%, transparent 22%),
+    /* twinkling-looking star field (two offset tiles) */
+    radial-gradient(1.4px 1.4px at 28px 36px, rgb(255 255 255 / 0.9), transparent 100%),
+    radial-gradient(1px 1px at 120px 88px, rgb(255 244 214 / 0.8), transparent 100%),
+    radial-gradient(1.6px 1.6px at 190px 22px, rgb(255 255 255 / 0.75), transparent 100%),
+    radial-gradient(1px 1px at 70px 150px, rgb(255 255 255 / 0.65), transparent 100%),
+    radial-gradient(1.2px 1.2px at 230px 170px, rgb(255 236 190 / 0.7), transparent 100%),
+    /* night sky */
+    linear-gradient(180deg, #0c1646 0%, #0a1138 38%, #070d28 72%, #0a1236 100%);
+  background-size: auto, auto, 260px 200px, 260px 200px, 260px 200px, 260px 200px, 260px 200px, auto;
   background-attachment: fixed;
 }
+:root[data-theme='christmas'] [class*='bg-panel'] {
+  background-color: rgba(9, 15, 42, 0.8);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(130%);
+}
 :root[data-theme='christmas'] [class*='bg-panel/'] {
-  border-color: rgb(251 191 36 / 0.38);
-  box-shadow: 0 0 0 1px rgb(239 68 68 / 0.12), 0 8px 28px rgb(0 0 0 / 0.5), 0 0 18px rgb(251 191 36 / 0.12),
-    inset 0 1px 0 rgb(255 255 255 / 0.08);
+  border-color: rgb(251 191 36 / 0.4);
+  box-shadow: 0 0 0 1px rgb(251 191 36 / 0.08), 0 8px 28px rgb(0 0 0 / 0.5), 0 0 20px rgb(251 191 36 / 0.12),
+    inset 0 1px 0 rgb(255 255 255 / 0.1);
 }
 :root[data-theme='christmas'] header[class*='bg-panel'],
 :root[data-theme='christmas'] aside[class*='bg-panel'] {
-  border-color: rgb(239 68 68 / 0.42);
+  border-color: rgb(251 191 36 / 0.26);
 }
 :root[data-theme='christmas'] header[class*='bg-panel'] {
-  box-shadow: 0 1px 0 rgb(251 191 36 / 0.16), 0 6px 24px rgb(0 0 0 / 0.4);
+  box-shadow: 0 1px 0 rgb(251 191 36 / 0.18), 0 6px 24px rgb(0 0 0 / 0.4);
 }
+/* Primary / active controls: warm gold pills like a festive call-to-action */
+:root[data-theme='christmas'] button[aria-pressed='true'][class*='bg-accent'] {
+  box-shadow: 0 0 12px rgb(251 191 36 / 0.35);
+}
+/* Moonlit vignette over the 3D view + a soft snowdrift glow along the bottom edge */
 .christmas-vignette {
-  background: radial-gradient(ellipse at center, transparent 52%, rgb(239 68 68 / 0.1) 100%);
-  box-shadow: inset 0 0 90px rgb(251 191 36 / 0.14), inset 0 0 18px rgb(239 68 68 / 0.2);
+  background:
+    radial-gradient(ellipse 70% 18% at 50% 104%, rgb(226 238 255 / 0.3), transparent 75%),
+    radial-gradient(circle at 86% 6%, rgb(255 240 200 / 0.14), transparent 24%),
+    radial-gradient(ellipse at center, transparent 55%, rgb(251 191 36 / 0.08) 100%);
+  box-shadow: inset 0 0 80px rgb(40 70 160 / 0.28), inset 0 0 16px rgb(251 191 36 / 0.16);
 }
 
 /* ------------------------------------------------------------------ */

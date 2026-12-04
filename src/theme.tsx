@@ -28,7 +28,7 @@ const THEME_COLOR: Record<Theme, string> = {
   red: '#080305',
   moss: '#06100a',
   ultra: '#06100a',
-  christmas: '#07140e',
+  christmas: '#070d24',
 };
 const ULTRA_THEME_COLOR: Record<UltraStage, string> = { normal: '#06100a', caution: '#140d03', overheat: '#080305' };
 
