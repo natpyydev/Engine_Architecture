@@ -30,3 +30,4 @@ public/ort-wasm*
 
 # MediaPipe wasm copied from node_modules by scripts/copy-mediapipe.mjs (Hand Control)
 public/mediapipe/wasm/
+!public/mediapipe/hand_landmarker.task
