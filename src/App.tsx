@@ -23,6 +23,7 @@ import { PhysicsAssistant } from './components/PhysicsAssistant';
 import { AudioControls } from './components/AudioControls';
 import { IntroOverlay, readIntroHidden } from './components/IntroOverlay';
 import { GuidedTour, TourSetup } from './components/GuidedTour';
+import { GravityOrbitsSandbox } from './components/GravityOrbitsSandbox';
 import { soundEngine } from './audio/soundEngine';
 import {
   Gear,
@@ -92,6 +93,9 @@ export const App: React.FC = () => {
   }, [visualTheme]);
   const [introOpen, setIntroOpen] = useState<boolean>(() => !readIntroHidden()); // launch card on first open, unless the presenter turned it off
   const closeIntro = useCallback(() => setIntroOpen(false), []);
+  const [eggOpen, setEggOpen] = useState<boolean>(false); // Deep Space Earth / Moon Easter egg: Gravity & Orbits sandbox
+  const openEgg = useCallback(() => setEggOpen(true), []);
+  const closeEgg = useCallback(() => setEggOpen(false), []);
   const [tourOpen, setTourOpen] = useState<boolean>(false); // Guided Defense Tour
   const themeBeforeTour = useRef<Theme>('dark');
   const [crankAngle, setCrankAngle] = useState<number>(0); // 0..720 degrees = one four-stroke cycle
@@ -223,7 +227,7 @@ export const App: React.FC = () => {
   // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (introOpen || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (introOpen || eggOpen || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
       const k = e.key.toLowerCase();
@@ -237,7 +241,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [shiftUp, shiftDown, introOpen]);
+  }, [shiftUp, shiftDown, introOpen, eggOpen]);
 
   // Click / slider sounds, audio unlock on first gesture, background suspend
   useEffect(() => soundEngine.install(), []);
@@ -493,6 +497,7 @@ export const App: React.FC = () => {
             explodedProgress={viewMode === 'exploded' ? explodeAmount : 0}
             engineParams={params}
             theme={visualTheme}
+            onEasterEgg={openEgg}
           />
           {theme === 'red' && <div aria-hidden="true" className="red-vignette absolute inset-0 z-[2] pointer-events-none" />}
           {theme === 'moss' && <div aria-hidden="true" className="moss-vignette absolute inset-0 z-[2] pointer-events-none" />}
@@ -596,6 +601,7 @@ export const App: React.FC = () => {
       </div>
 
       <PhysicsAssistant open={assistantOpen} onClose={closeAssistant} params={params} rpm={engineRpm} />
+      {eggOpen && <GravityOrbitsSandbox onClose={closeEgg} />}
       <IntroOverlay open={introOpen} onClose={closeIntro} badges={HEADER_BADGES} />
     </div>
   );

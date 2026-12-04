@@ -17,6 +17,7 @@ const SPOKEN: [RegExp, string][] = [
   [/η/g, ' eta '], [/γ/g, ' gamma '], [/Δ/g, ' delta '], [/α/g, ' alpha '], [/λ/g, ' lambda '], [/π/g, ' pi '], [/θ/g, ' theta '], [/ω/g, ' omega '], [/τ/g, ' tau '], [/ρ/g, ' rho '], [/σ/g, ' sigma '], [/ε/g, ' epsilon '],
   [/√/g, ' square root of '], [/≈/g, ' approximately '], [/→/g, ' to '], [/×/g, ' times '], [/[−–]/g, ' minus '], [/\^/g, ' to the power of '],
   [/≥/g, ' at least '], [/≤/g, ' at most '], [/·/g, ' '],
+  [/\s=\s/g, ' equals '], [/\s\/\s/g, ' divided by '], [/&/g, ' and '], [/₀/g, ' zero '], [/[•|]/g, ', '],
   [/°\s*C\b/g, ' degrees Celsius'], [/°\s*F\b/g, ' degrees Fahrenheit'], [/°/g, ' degrees'],
   [/(\d)\s*%/g, '$1 percent'], [/\bkW\b/g, 'kilowatts'], [/\bMJ\b/g, 'megajoules'], [/\bGPa\b/g, 'gigapascals'], [/\bN\s*m\b/g, 'newton metres'],
   [/\b([A-Za-z])_(\w+)/g, '$1 $2'],

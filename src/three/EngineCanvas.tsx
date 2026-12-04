@@ -131,6 +131,205 @@ const PRESET_MS = 900;
 const AUTO_ORBIT_SPEED = 1.4;
 
 /* ------------------------------------------------------------------ */
+/* Deep Space Earth + Moon (procedural textures, no image files)        */
+/* ------------------------------------------------------------------ */
+
+const hash2 = (ix: number, iy: number, seed: number): number => {
+  let h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ Math.imul(seed, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+};
+
+/** Value noise that wraps horizontally every `period` cells (so a lat-long texture has no seam). */
+function valueNoise(x: number, y: number, period: number, seed: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const xa = ((x0 % period) + period) % period;
+  const xb = (xa + 1) % period;
+  const a = hash2(xa, y0, seed);
+  const b = hash2(xb, y0, seed);
+  const c = hash2(xa, y0 + 1, seed);
+  const d = hash2(xb, y0 + 1, seed);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+function fbm(u: number, v: number, baseFreq: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    const f = baseFreq * 2 ** o;
+    sum += amp * valueNoise(u * f, v * f * 0.5, f, seed + o * 17);
+    norm += amp;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+/** Blue oceans, green / brown continents, polar ice and soft clouds on an equirectangular canvas. */
+function createEarthTexture(w: number, h: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const img = ctx.createImageData(w, h);
+  const SEA = 0.5;
+  for (let j = 0; j < h; j++) {
+    const v = j / h;
+    const lat = Math.abs(v - 0.5) * 2; // 0 equator .. 1 pole
+    for (let i = 0; i < w; i++) {
+      const u = i / w;
+      const n = fbm(u, v, 3, 5, 3);
+      let r: number, g: number, b: number;
+      if (n < SEA) {
+        const k = n / SEA; // deep -> shallow
+        r = 8 + 28 * k * k;
+        g = 40 + 85 * k * k;
+        b = 105 + 85 * k;
+      } else {
+        const k = Math.min(1, (n - SEA) / 0.2); // lowland green -> highland brown
+        r = 52 + 80 * k;
+        g = 118 - 20 * k;
+        b = 52 + 20 * k;
+        if (lat > 0.55) {
+          const d = Math.min(1, (lat - 0.55) * 2); // dry, cold land toward the poles
+          r += (150 - r) * d * 0.5;
+          g += (140 - g) * d * 0.5;
+          b += (120 - b) * d * 0.4;
+        }
+      }
+      if (lat > 0.86) {
+        const ice = Math.min(1, (lat - 0.86) * 9);
+        r += (240 - r) * ice;
+        g += (246 - g) * ice;
+        b += (252 - b) * ice;
+      }
+      const cloud = Math.max(0, fbm(u, v, 4, 4, 91) - 0.54) * 3.2;
+      const c = Math.min(0.75, cloud);
+      const idx = (j * w + i) * 4;
+      img.data[idx] = r + (255 - r) * c;
+      img.data[idx + 1] = g + (255 - g) * c;
+      img.data[idx + 2] = b + (255 - b) * c;
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Grey regolith with darker maria and craters (dark floor, bright rim). */
+function createMoonTexture(w: number, h: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const img = ctx.createImageData(w, h);
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const n = fbm(i / w, j / h, 4, 5, 41);
+      const mare = n < 0.45 ? 0.72 : 1;
+      const g = (150 + (n - 0.5) * 90) * mare;
+      const idx = (j * w + i) * 4;
+      img.data[idx] = g;
+      img.data[idx + 1] = g * 0.99;
+      img.data[idx + 2] = g * 0.96;
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  for (let k = 0; k < 46; k++) {
+    const x = hash2(k, 1, 7) * w;
+    const y = (0.12 + hash2(k, 2, 7) * 0.76) * h;
+    const r = 2 + hash2(k, 3, 7) ** 2 * (w / 18);
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, 'rgba(55,55,55,0.65)');
+    grad.addColorStop(0.7, 'rgba(95,95,95,0.4)');
+    grad.addColorStop(0.9, 'rgba(225,225,225,0.4)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const SPACE_DIST = 70; // metres in front of the camera (the far plane is 100)
+
+interface SpaceBodies {
+  group: THREE.Group;
+  earth: THREE.Mesh;
+  moon: THREE.Mesh;
+  moonPivot: THREE.Object3D;
+  dispose: () => void;
+}
+
+/** Earth (blue / green, atmosphere rim glow) with a cratered Moon orbiting it. Positioned every frame in the upper-right of the view. */
+function createEarthMoon(lowPower: boolean): SpaceBodies {
+  const earthTex = createEarthTexture(lowPower ? 256 : 512, lowPower ? 128 : 256);
+  const moonTex = createMoonTexture(lowPower ? 128 : 256, lowPower ? 64 : 128);
+  const seg = lowPower ? 32 : 48;
+  const earthGeo = new THREE.SphereGeometry(5.2, seg, seg);
+  const earthMat = new THREE.MeshStandardMaterial({
+    map: earthTex,
+    emissive: new THREE.Color(0x20406a),
+    emissiveMap: earthTex,
+    emissiveIntensity: 0.28,
+    roughness: 0.85,
+    metalness: 0,
+    fog: false,
+  });
+  const earth = new THREE.Mesh(earthGeo, earthMat);
+  earth.rotation.z = 0.41; // axial tilt
+  const atmoGeo = new THREE.SphereGeometry(5.75, seg, seg);
+  const atmoMat = new THREE.ShaderMaterial({
+    transparent: true,
+    side: THREE.BackSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    vertexShader: 'varying vec3 vN; void main(){ vN = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec3 vN; void main(){ float i = pow(max(0.0, 0.78 - dot(vN, vec3(0.0, 0.0, 1.0))), 3.0); gl_FragColor = vec4(0.28, 0.58, 1.0, 1.0) * i * 1.6; }',
+  });
+  const atmosphere = new THREE.Mesh(atmoGeo, atmoMat);
+  const moonGeo = new THREE.SphereGeometry(1.35, 24, 24);
+  const moonMat = new THREE.MeshStandardMaterial({
+    map: moonTex,
+    emissive: new THREE.Color(0x303030),
+    emissiveMap: moonTex,
+    emissiveIntensity: 0.25,
+    roughness: 1,
+    metalness: 0,
+    fog: false,
+  });
+  const moon = new THREE.Mesh(moonGeo, moonMat);
+  moon.position.set(10.5, 0, 0);
+  const moonPivot = new THREE.Object3D();
+  moonPivot.rotation.x = 0.35; // tilted orbit plane
+  moonPivot.add(moon);
+  const group = new THREE.Group();
+  group.name = 'EarthMoon';
+  group.add(earth, atmosphere, moonPivot);
+  return {
+    group,
+    earth,
+    moon,
+    moonPivot,
+    dispose: () => {
+      [earthGeo, atmoGeo, moonGeo, earthMat, atmoMat, moonMat, earthTex, moonTex].forEach((d) => d.dispose());
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Deep Space backdrop: nebula gradient + layered, twinkling starfield */
 /* ------------------------------------------------------------------ */
 
@@ -400,11 +599,13 @@ interface EngineCanvasProps {
   theme?: Theme;
   /** Clear (alpha) background so a live camera feed behind the canvas shows through (AR backdrop mode). */
   transparent?: boolean;
+  /** Easter egg: the user clicked / tapped the Deep Space Earth or Moon */
+  onEasterEgg?: () => void;
 }
 
 /** 3D view of the V8: scene, camera, lights, the engine itself, combustion effects and the heat map. */
 export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(function EngineCanvas(
-  { telemetryList, crankAngle, viewMode, explodedProgress, engineParams, theme = 'dark', transparent = false },
+  { telemetryList, crankAngle, viewMode, explodedProgress, engineParams, theme = 'dark', transparent = false, onEasterEgg },
   ref
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -433,6 +634,10 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     under: THREE.PointLight;
   } | null>(null);
   const starsRef = useRef<THREE.Group | null>(null);
+  const spaceRef = useRef<THREE.Group | null>(null);
+  const eggCbRef = useRef(onEasterEgg);
+  eggCbRef.current = onEasterEgg;
+  const [eggHover, setEggHover] = useState<boolean>(false);
   const nebulaRef = useRef<THREE.CanvasTexture | null>(null);
   const mossBackdropRef = useRef<THREE.CanvasTexture | null>(null);
   const xmasBackdropRef = useRef<THREE.CanvasTexture | null>(null);
@@ -653,6 +858,15 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     starLayers.forEach((l) => starGroup.add(l.points));
     scene.add(starGroup);
     starsRef.current = starGroup;
+
+    // Deep Space Easter egg: textured Earth + orbiting Moon (hidden in every other theme and over the AR webcam)
+    const space = createEarthMoon(profile.isMobile);
+    space.group.visible = false;
+    scene.add(space.group);
+    spaceRef.current = space.group;
+    const spaceOffset = new THREE.Vector3();
+    const pickSpace = () =>
+      space.group.visible ? raycasterRef.current.intersectObjects([space.earth, space.moon], false)[0] : undefined;
 
     // Red Room: slow floating embers / dust (visible only in that theme)
     const emberCount = profile.isMobile ? 70 : 160;
@@ -894,6 +1108,16 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       raycasterRef.current.setFromCamera(mouseRef.current, cameraRef.current);
       const intersects = raycasterRef.current.intersectObjects(assemblyRef.current.root.children, true);
 
+      const spaceHit = pickSpace();
+      if (spaceHit && (intersects.length === 0 || spaceHit.distance < intersects[0].distance)) {
+        container.style.cursor = 'pointer';
+        setEggHover(true);
+        setHoveredComponent(null);
+        return;
+      }
+      if (container.style.cursor) container.style.cursor = '';
+      setEggHover(false);
+
       if (intersects.length > 0) {
         let current: THREE.Object3D | null = intersects[0].object;
         while (current && !current.userData?.componentId && current.parent) {
@@ -974,6 +1198,12 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       mouseRef.current.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycasterRef.current.setFromCamera(mouseRef.current, cameraRef.current);
       const hit = raycasterRef.current.intersectObjects(assemblyRef.current.root.children, true)[0];
+      const spaceHit = pickSpace();
+      if (spaceHit && (!hit || spaceHit.distance < hit.distance)) {
+        clearHighlight();
+        eggCbRef.current?.();
+        return;
+      }
       if (!hit) {
         clearHighlight();
         return;
@@ -1096,6 +1326,18 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
         }
       }
 
+      // Earth + Moon sit in the upper-right of the view whatever the camera does (never in front of the engine)
+      if (space.group.visible) {
+        const halfH = SPACE_DIST * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        const asp = Math.min(1.8, Math.max(0.6, camera.aspect));
+        spaceOffset.set(0.62 * halfH * asp, 0.6 * halfH, -SPACE_DIST).applyQuaternion(camera.quaternion);
+        space.group.position.copy(camera.position).add(spaceOffset);
+        if (!reduceMotion) {
+          space.earth.rotation.y += frameDt * 0.05;
+          space.moonPivot.rotation.y += frameDt * 0.12;
+        }
+      }
+
       // Auto-Orbit: gentle lap around the engine (paused while a preset move or a hand sweep is running)
       controls.autoRotate = autoOrbitRef.current && !tweenRef.current;
       controls.autoRotateSpeed = AUTO_ORBIT_SPEED;
@@ -1184,6 +1426,9 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
       lightsRef.current = null;
       embersRef.current = null;
       starsRef.current = null;
+      spaceRef.current = null;
+      scene.remove(space.group);
+      space.dispose();
       starLayers.forEach((l) => {
         l.points.geometry.dispose();
         (l.points.material as THREE.ShaderMaterial).dispose();
@@ -1219,6 +1464,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     if (!scene || !renderer) return;
     const t = SCENE_THEME[theme];
     const space = theme === 'dark' && !transparent; // Deep Space backdrop: not over the AR webcam feed
+    if (spaceRef.current) spaceRef.current.visible = space;
     if (transparent) {
       scene.background = null;
       scene.fog = null;
@@ -1311,6 +1557,12 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
               Gas temperature: {(hoveredComponent.tempK - 273.15).toFixed(0)} °C
             </span>
           )}
+        </div>
+      )}
+
+      {eggHover && !hoveredComponent && (
+        <div className="absolute top-3 left-3 z-10 pointer-events-none bg-panel/95 border border-accent/60 rounded-lg px-2.5 py-1.5 shadow-xl text-xs font-semibold text-fg">
+          ✨ Secret Easter Egg: Click Earth or Moon
         </div>
       )}
 
