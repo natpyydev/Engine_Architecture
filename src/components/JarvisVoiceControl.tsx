@@ -333,7 +333,7 @@ const LanguagePill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => (
 );
 
 /** Translucent HUD capsule under the orb: status, live words, the last command and J.A.R.V.I.S.'s reply. */
-const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ voice, speaking }) => {
+const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean; onMinimize: () => void }> = ({ voice, speaking, onMinimize }) => {
   const { mode, listening, event: e } = voice;
   const { phase, progress } = voice.model;
   const heard = useLiveText(voice);
@@ -376,7 +376,18 @@ const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ vo
     >
       <div className="flex items-center justify-between gap-2">
         <div className="hud-tag">J.A.R.V.I.S // VOICE{voice.active ? (mode === 'fast' ? ' · FAST ONLINE' : ' · OFFLINE') : ''}</div>
-        {voice.active && <LanguagePill voice={voice} />}
+        <div className="flex items-center gap-1.5">
+          {voice.active && <LanguagePill voice={voice} />}
+          <button
+            type="button"
+            onClick={onMinimize}
+            aria-label="Minimize J.A.R.V.I.S. to the top-left corner"
+            title="Minimize"
+            className="pointer-events-auto grid place-items-center w-5 h-5 rounded-full border border-accent/30 bg-raised/80 text-fg-soft hover:text-fg text-[11px] leading-none"
+          >
+            &minus;
+          </button>
+        </div>
       </div>
       <div className="truncate">{body}</div>
       {voice.active && <div className="truncate font-mono text-[10px] uppercase tracking-widest text-fg-soft/70">End with &ldquo;peace&rdquo; to execute instantly</div>}
@@ -420,7 +431,7 @@ const JarvisSuggestionsCard: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
 };
 
 /** The floating core orb (never captures pointer events, so the 3D engine can still be orbited). */
-const JarvisOrbHud: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ voice, speaking }) => {
+const JarvisOrbHud: React.FC<{ voice: JarvisVoice; speaking: boolean; size?: number }> = ({ voice, speaking, size = 116 }) => {
   const levelRef = useRef(0);
   const { subscribeLive } = voice;
   useEffect(
@@ -432,12 +443,49 @@ const JarvisOrbHud: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ voi
   );
   const loading = voice.mode === null || (voice.mode === 'offline' && voice.model.phase !== 'ready');
   const state: OrbState = speaking ? 'speaking' : loading ? 'loading' : voice.listening ? 'listening' : 'idle';
-  return <JarvisCoreOrb size={116} state={state} levelRef={levelRef} isSpeaking={speaking} />;
+  return <JarvisCoreOrb size={size} state={state} levelRef={levelRef} isSpeaking={speaking} />;
 };
 
-/** J.A.R.V.I.S. HUD at the top-centre of the 3D view: orb, status / reply capsule and suggestion chips. */
-export const JarvisPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
+/** Docked mini-pill: 40px orb, one line of status / heard text and an expand button. */
+const JarvisMiniPill: React.FC<{ voice: JarvisVoice; speaking: boolean; onExpand: () => void }> = ({ voice, speaking, onExpand }) => {
+  const e = voice.event;
+  let text: string;
+  if (e?.error) text = e.heard;
+  else if (e?.reply) text = e.reply;
+  else if (e?.heard) text = `\u201C${e.heard}\u201D`;
+  else if (speaking) text = 'Speaking...';
+  else text = voice.listening ? 'Listening...' : 'Starting voice...';
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`hud-brackets pointer-events-none flex items-center gap-2 max-w-[min(18rem,calc(100vw-1.5rem))] pl-1 pr-2 py-1 rounded-full border bg-panel/80 backdrop-blur-md shadow-[0_0_14px_rgb(var(--c-accent)/0.18)] text-xs text-fg ${
+        e?.error ? 'border-bad/60' : 'border-accent/40'
+      }`}
+    >
+      {voice.active && <JarvisOrbHud voice={voice} speaking={speaking} size={40} />}
+      <span className="truncate min-w-0 font-mono text-[11px]">{text}</span>
+      <button
+        type="button"
+        onClick={onExpand}
+        aria-label="Expand J.A.R.V.I.S. to the centre"
+        title="Expand"
+        className="pointer-events-auto shrink-0 grid place-items-center w-5 h-5 rounded-full border border-accent/30 bg-raised/80 text-fg-soft hover:text-fg text-[11px] leading-none"
+      >
+        &#x2922;
+      </button>
+    </div>
+  );
+};
+
+/**
+ * J.A.R.V.I.S. HUD. Centred at the top of the 3D view (116px orb, status capsule, chips) normally; while hand control / AR is on
+ * (or after the user minimizes it) it docks into a compact pill in the top-left corner so the engine and camera feed stay clear.
+ */
+export const JarvisPill: React.FC<{ voice: JarvisVoice; isHandControlActive: boolean }> = ({ voice, isHandControlActive }) => {
   const [speaking, setSpeaking] = useState(false);
+  const [manual, setManual] = useState<boolean | null>(null); // user's own minimize / expand choice; null = follow hand control
+  useEffect(() => setManual(null), [isHandControlActive]);
   useEffect(() => {
     if (!voice.active) {
       setSpeaking(false);
@@ -447,10 +495,21 @@ export const JarvisPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
     return () => window.clearInterval(id);
   }, [voice.active]);
   if (!voice.active && !voice.event && !voice.suggestions) return null;
+  const minimized = manual ?? isHandControlActive;
   return (
-    <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-full">
-      {voice.active && <JarvisOrbHud voice={voice} speaking={speaking} />}
-      {(voice.active || voice.event) && <JarvisCapsule voice={voice} speaking={speaking} />}
+    <div
+      className={`pointer-events-none absolute z-20 flex flex-col gap-1.5 max-w-full transition-all duration-300 ease-out ${
+        minimized ? 'top-3 left-3 items-start' : 'top-14 left-1/2 -translate-x-1/2 items-center'
+      }`}
+    >
+      {minimized ? (
+        (voice.active || voice.event) && <JarvisMiniPill voice={voice} speaking={speaking} onExpand={() => setManual(false)} />
+      ) : (
+        <>
+          {voice.active && <JarvisOrbHud voice={voice} speaking={speaking} />}
+          {(voice.active || voice.event) && <JarvisCapsule voice={voice} speaking={speaking} onMinimize={() => setManual(true)} />}
+        </>
+      )}
       <JarvisSuggestionsCard voice={voice} />
     </div>
   );

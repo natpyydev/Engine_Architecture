@@ -614,7 +614,7 @@ export const App: React.FC = () => {
           {handControl && (
             <HandControlOverlay mode={handMode} onModeChange={setHandMode} onClose={closeHandControl} actions={gestureActions} />
           )}
-          <JarvisPill voice={voice} />
+          <JarvisPill voice={voice} isHandControlActive={handControl} />
           <EngineCanvas
             ref={engineRef}
             transparent={handControl && handMode === 'ar'}
