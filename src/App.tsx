@@ -21,6 +21,8 @@ import { Theme, ultraStageFor, useTheme } from './theme';
 import { getWallThermalState } from './engine/thermodynamics';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
 import { AudioControls } from './components/AudioControls';
+import { JarvisMicButton, JarvisPill, useJarvisVoice } from './components/JarvisVoiceControl';
+import { EXPLODE_COMMAND_AMOUNT, JarvisCommand } from './voice/jarvisCommands';
 import { IntroOverlay, readIntroHidden } from './components/IntroOverlay';
 import { GuidedTour, TourSetup } from './components/GuidedTour';
 import { GravityOrbitsSandbox } from './components/GravityOrbitsSandbox';
@@ -224,6 +226,50 @@ export const App: React.FC = () => {
   const tourOpenTutor = useCallback(() => setAssistantOpen(true), []);
   const tourOpenHand = useCallback(() => setHandControl(true), []);
 
+  // J.A.R.V.I.S. voice commands: runs a parsed command and may return a different spoken reply
+  const runVoiceCommand = useCallback(
+    (cmd: JarvisCommand): string | void => {
+      const a = cmd.action;
+      switch (a.kind) {
+        case 'ar':
+          setHandControl(a.on);
+          if (a.on) setHandMode('ar');
+          break;
+        case 'view':
+          setViewMode(a.view);
+          setExplodeAmount(a.view === 'exploded' ? EXPLODE_COMMAND_AMOUNT : a.view === 'normal' ? 0 : explodeAmount);
+          break;
+        case 'shift':
+          if (a.dir > 0) shiftUp();
+          else shiftDown();
+          break;
+        case 'rpm':
+          setRpm(a.value);
+          break;
+        case 'theme':
+          setTheme(a.theme);
+          break;
+        case 'preset': {
+          const p = EXPERIMENT_PRESETS.find((x) => x.id === a.id);
+          if (p) applyPreset(p);
+          break;
+        }
+        case 'play':
+          setPlaying(a.on);
+          break;
+        case 'timeScale':
+          setTimeScale(a.value);
+          break;
+        case 'ui':
+          if (isMobile) return 'Presentation mode is for larger screens.';
+          setZen(a.hidden);
+          break;
+      }
+    },
+    [applyPreset, explodeAmount, isMobile, setTheme, shiftDown, shiftUp]
+  );
+  const voice = useJarvisVoice(runVoiceCommand);
+
   // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -412,6 +458,7 @@ export const App: React.FC = () => {
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 py-1 overflow-x-auto no-scrollbar [&>*]:shrink-0">
           <span className="hidden 2xl:inline text-[11px] text-fg-faint">Physics 2 Performance Task · Group 6</span>
           <AudioControls />
+          <JarvisMicButton voice={voice} />
           <button
             type="button"
             onClick={() => setAssistantOpen((v) => !v)}
@@ -488,6 +535,7 @@ export const App: React.FC = () => {
           {handControl && (
             <HandControlOverlay mode={handMode} onModeChange={setHandMode} onClose={closeHandControl} actions={gestureActions} />
           )}
+          <JarvisPill voice={voice} />
           <EngineCanvas
             ref={engineRef}
             transparent={handControl && handMode === 'ar'}

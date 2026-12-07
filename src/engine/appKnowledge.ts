@@ -33,6 +33,16 @@ export const APP_PRESETS =
   'Thermal Overheat (6500 rpm, 150% heat, 6.5 L, Titanium, so the wall temperature passes the material limit and the OVERHEATING warning appears); ' +
   'High Conduction (2800 rpm, 120% heat, 4.97 L, Aluminum Alloy, the material with the highest thermal conductivity k = 150 W/(m·K)).';
 
+export const APP_VOICE =
+  'J.A.R.V.I.S. voice commands (Voice button in the header; needs a microphone and a browser with speech recognition such as Chrome, Edge or Safari; it is hidden where unsupported). ' +
+  'Say a phrase, optionally starting with "Jarvis" or "Hey Jarvis". It answers out loud and shows what it heard in a pill at the top of the 3D view. Commands: ' +
+  '"mask on" / "engage AR" / "hand control on" / "camera on" turns on Hand Control with the AR backdrop ("Mask engaged"); "mask off" / "disengage AR" / "hand control off" / "camera off" turns it off ("Standing by"). ' +
+  '"explode" = Exploded view at 75%; "assemble" or "normal view" = Normal view; "cutaway" = Cutaway view. ' +
+  '"shift up" / "gear up" and "shift down" / "gear down" change gear. "idle" = 900 rpm; "rev" / "full throttle" / "redline" = 6500 rpm; "set rpm 3000" sets a number from 500 to 7000. ' +
+  'Themes: "ultra", "red room", "deep space", "moss green", "christmas", "light theme". ' +
+  'Quick Presets: "cold idle", "peak efficiency", "thermal overheat", "high conduction". ' +
+  '"pause" / "stop simulation" and "play" / "resume" / "start"; "slow motion" = 0.25x and "normal speed" = 1x; "hide UI" / "presentation mode" and "show UI".';
+
 export const APP_FEATURES =
   'App features: ' +
   '(1) Controls: Heat Input Q_in (20% to 150%), total Displacement (3.5 L to 6.5 L, bore and stroke scale together), Cylinder Material (Aluminum Alloy, Cast Iron, Forged Steel, Titanium) and Engine speed (500 to 7000 rpm). ' +
@@ -48,6 +58,7 @@ export const APP_FEATURES =
 
 /** Compact version for the small language model's system prompt. */
 export const APP_PROMPT_FACTS =
+  'VOICE COMMANDS: the Voice button listens for phrases like "Jarvis, mask on" (hand control + AR), "explode", "assemble", "cutaway", "shift up/down", "idle" (900 rpm), "rev" (6500 rpm), "set rpm 3000", theme names, the 4 preset names, "pause", "play", "slow motion", "hide UI". ' +
   'ABOUT THIS APP (always correct, use it when asked about the app): ' +
   'Physics Engine Lab was built by Group 6 of Muntinlupa National High School (MNHS Main, STEM) for the Physics 2 Performance Task. ' +
   'It simulates an interactive 3D four-stroke V8 Otto-cycle engine with real-time thermodynamics, conduction and thermal expansion, fully offline. ' +
@@ -440,6 +451,12 @@ export const APP_ENTRIES: BinderEntry[] = [
     title: 'The six themes',
     keywords: ['theme', 'themes', 'ultra', 'christmas', 'moss green', 'red room', 'deep space', 'light theme', 'dark theme', 'thermal reactive', 'thermal-reactive', 'thermal ratio', 'palette'],
     text: APP_THEMES,
+  },
+  {
+    id: 'a-voice', section: 0, ref: 'App: voice commands', refs: ['voice'], source: 'app',
+    title: 'J.A.R.V.I.S. voice commands',
+    keywords: ['voice', 'jarvis', 'j.a.r.v.i.s', 'voice command', 'voice commands', 'voice control', 'speak', 'microphone', 'mic', 'speech recognition', 'mask on', 'say'],
+    text: APP_VOICE,
   },
   {
     id: 'a-features', section: 0, ref: 'App: features', refs: ['features'], source: 'app',

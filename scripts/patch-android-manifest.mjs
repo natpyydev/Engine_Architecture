@@ -1,6 +1,7 @@
 // Makes sure android/app/src/main/AndroidManifest.xml
 //   1. turns on hardware acceleration (smooth WebGL / Three.js in the Android WebView), and
-//   2. declares the CAMERA permission (Hand Control mode uses the webcam / selfie camera).
+//   2. declares the CAMERA permission (Hand Control mode uses the webcam / selfie camera), and
+//   3. declares RECORD_AUDIO (J.A.R.V.I.S. voice commands use the microphone).
 // Safe to run repeatedly: it only adds what is missing.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -41,6 +42,10 @@ const declarations = [
     line: '<uses-permission android:name="android.permission.CAMERA" />',
   },
   {
+    test: /<uses-permission\b[^>]*android:name\s*=\s*"android\.permission\.RECORD_AUDIO"/,
+    line: '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+  },
+  {
     // not required: devices without a camera can still install and use the app
     test: /<uses-feature\b[^>]*android:name\s*=\s*"android\.hardware\.camera"/,
     line: '<uses-feature android:name="android.hardware.camera" android:required="false" />',
@@ -55,7 +60,7 @@ for (const { test, line } of declarations) {
 
 if (changed) {
   writeFileSync(file, xml);
-  console.log('[patch-android-manifest] hardware acceleration + CAMERA permission configured.');
+  console.log('[patch-android-manifest] hardware acceleration + CAMERA + RECORD_AUDIO permissions configured.');
 } else {
   console.log('[patch-android-manifest] already configured, nothing to do.');
 }

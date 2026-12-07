@@ -18,6 +18,7 @@ import {
   APP_IDENTITY,
   APP_PRESETS,
   APP_THEMES,
+  APP_VOICE,
   BINDER_ENTRIES,
   BINDER_OVERVIEW,
   BINDER_SECTION_TITLES,
@@ -1088,6 +1089,7 @@ export function answerOffline(question: string, t: SimTelemetry, params?: Engine
   if (has('wall', 'material', 'conduct', 'expansion', 'overheat', 'bore growth') && has('my', 'current', 'now', 'why', 'is')) return wallAnswer(t);
 
   // Questions about this app itself: exact, complete answers that never depend on retrieval ranking
+  if (/\b(jarvis|voice (commands?|control)|speech (commands?|recognition)|microphone|mic button)\b/.test(q)) return APP_VOICE;
   if (/\b(gestures?|hand (tracking|control|controls)|webcam|pinch|fist|thumbs? up|peace sign)\b/.test(q) || /^(the )?(app )?controls?$|\b(what are|show|list|explain) (me )?(the )?(app )?controls\b|\bhow do (i|the) (use|control|controls)\b/.test(q.trim()))
     return APP_GESTURES;
   if (has('preset', 'cold idle', 'peak efficiency', 'thermal overheat', 'high conduction')) return APP_PRESETS;

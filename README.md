@@ -23,6 +23,7 @@ Installers are built by GitHub Actions (`.github/workflows/build-installers.yml`
 * **6-speed gearbox** with Neutral: `E` shift up, `Q` shift down, clutch-shift rpm glide and redline protection.
 * **6 visual themes**: Light, Deep Space, Red Room, Moss Green, **Ultra** (thermal-reactive: green, amber, then crimson as the cylinder wall nears its limit) and Christmas.
 * **AR Webcam Hand Gesture Controls** (optional, runs on-device with MediaPipe), see the table below.
+* **J.A.R.V.I.S. Voice Commands** (optional): the **Voice** button in the header listens through the browser's built-in speech recognition (0 MB added), see the table below.
 * **Click-to-Inspect**: tap any 3D part to see its material, mass, role and live temperature / thermal expansion.
 * **Quick Presets**: Cold Idle, Peak Efficiency, Thermal Overheat, High Conduction (rpm, heat input, displacement and material in one click).
 * **Guided Defense Tour**: the **Guided Tour** button in the header runs 5 short steps (V8 kinematics, First Law / Otto cycle, wall conduction, thermal expansion, hand controls and AI Tutor) that set the camera, theme and physics for you. Use Next / Previous / Exit, or the arrow keys and `Esc`.
@@ -61,6 +62,24 @@ Installers are built by GitHub Actions (`.github/workflows/build-installers.yml`
 
 Tip: keep your hand fully in view with good light.
 
+### J.A.R.V.I.S. voice commands
+
+Click **Voice** in the header and allow the microphone. Say a phrase, optionally starting with "Jarvis" or "Hey Jarvis"; the lab answers out loud and a pill at the top of the 3D view shows what it heard. The button is hidden in browsers without speech recognition (Chrome, Edge and Safari have it; Chrome and Edge need an internet connection for it, and Android / desktop app shells may not support it).
+
+| Say | Action |
+| --- | --- |
+| "mask on", "engage AR", "hand control on", "camera on" | Hand Control + AR backdrop ("Mask engaged") |
+| "mask off", "disengage AR", "hand control off", "camera off" | Hand Control off ("Standing by") |
+| "explode" / "assemble", "normal view" / "cutaway" | Exploded view (75 %) / Normal view / Cutaway view |
+| "shift up", "gear up" / "shift down", "gear down" | Gearbox +1 / -1 |
+| "idle" / "rev", "full throttle", "redline" | 900 rpm / 6500 rpm |
+| "set rpm 3000" | Any rpm, clamped to 500 to 7000 |
+| "ultra", "red room", "deep space", "moss green", "christmas", "light theme" | Switch theme |
+| "cold idle", "peak efficiency", "thermal overheat", "high conduction" | Quick Presets |
+| "pause", "stop simulation" / "play", "resume", "start" | Pause / play |
+| "slow motion" / "normal speed" | 0.25x / 1x |
+| "hide UI", "presentation mode" / "show UI" | Presentation mode on / off |
+
 ## Run from source
 
 ```bash
@@ -87,6 +106,7 @@ src/
     GuidedTour.tsx           5-step Guided Defense Tour narration card
     HandControlOverlay.tsx   webcam AR hand-gesture overlay
     PhysicsAssistant.tsx     offline Technical Binder AI Tutor drawer
+    JarvisVoiceControl.tsx   Voice mic button and HUD pill
     AudioControls.tsx, ThemeToggle.tsx, IntroOverlay.tsx, DisplacementControl.tsx, LabUi.tsx
   engine/                    physics, no graphics
     engineParams.ts          bore, stroke, heat input, material, derived volumes
@@ -98,6 +118,7 @@ src/
   three/                     3D scene (Three.js)
     V8Assembly.ts, FlowVisualizer.ts, materials.ts, deviceProfile.ts, EngineCanvas.tsx
   vision/handTracker.ts      MediaPipe hand tracking and gesture mapping
+  voice/jarvisCommands.ts    J.A.R.V.I.S. voice-command parser and SpeechRecognition listener
   audio/                     procedural V8 sound, BGM, effects
   workers/                   offline AI tutor (transformers.js in a Web Worker)
 public/                      logos, manifest.webmanifest, sw.js, copied wasm runtimes
