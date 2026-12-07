@@ -1,10 +1,11 @@
 import type { WhisperRequest, WhisperResponse } from '../workers/whisperWorker';
-import { SPEECH_PITCH, SPEECH_RATE, isSpeechSupported, resolveVoice } from '../engine/speech';
+import { JARVIS_PITCH, JARVIS_RATE, isSpeechSupported, resolveJarvisVoice } from '../engine/speech';
 
 /* ---------------------------------------------------------------------------------------------
- * J.A.R.V.I.S.-style voice commands, 100% offline: microphone -> energy-based voice activity
- * detection -> Whisper tiny.en running in a worker (src/workers/whisperWorker.ts) -> command matcher.
- * The ~40 MB model is downloaded once and then served from the browser cache.
+ * J.A.R.V.I.S.-style voice commands, hybrid:
+ *   - online + browser SpeechRecognition available -> "Fast Online" (instant results)
+ *   - otherwise, or on any recogniser/network error -> "Offline": microphone -> energy VAD ->
+ *     Whisper tiny.en in a worker (src/workers/whisperWorker.ts), served from the browser cache.
  * ------------------------------------------------------------------------------------------- */
 
 /** What a voice command can ask the app to do. */
@@ -17,7 +18,9 @@ export type JarvisAction =
   | { kind: 'preset'; id: 'cold-idle' | 'peak-efficiency' | 'thermal-overheat' | 'high-conduction' }
   | { kind: 'play'; on: boolean }
   | { kind: 'timeScale'; value: number }
-  | { kind: 'ui'; hidden: boolean };
+  | { kind: 'ui'; hidden: boolean }
+  | { kind: 'tour' }
+  | { kind: 'suggest' };
 
 export interface JarvisCommand {
   action: JarvisAction;
@@ -79,13 +82,16 @@ const preset = (id: Extract<JarvisAction, { kind: 'preset' }>['id'], reply: stri
 
 /** Order matters: the first rule that matches wins (so "mask off" is tested before "mask on", presets before "idle"). */
 const RULES: Rule[] = [
-  [/\b(?:mask off|disengage (?:ar|mask)|hands? control off|camera off|hand tracking off)\b/, () => ({ action: { kind: 'ar', on: false }, reply: 'Standing by.' })],
-  [/\b(?:mask on|engage (?:ar|mask)|hands? control on|camera on|hand tracking on)\b/, () => ({ action: { kind: 'ar', on: true }, reply: 'Mask engaged.' })],
+  [/\b(?:what can you do|what can i say|what do you do|suggestions?|help)\b/, () => ({ action: { kind: 'suggest' }, reply: 'At your service, Sir.' })],
+  [/\b(?:guided tour|start (?:the )?tour|defense tour|walk ?through)\b/, () => ({ action: { kind: 'tour' }, reply: 'Starting the guided tour, Sir.' })],
 
-  [/\b(?:thermal )?over ?heat\b/, () => preset('thermal-overheat', 'Thermal overheat engaged.')],
-  [/\bpeak efficiency\b/, () => preset('peak-efficiency', 'Peak efficiency.')],
-  [/\bcold idle\b/, () => preset('cold-idle', 'Cold idle.')],
-  [/\bhigh conduction\b/, () => preset('high-conduction', 'High conduction.')],
+  [/\b(?:mask off|disengage (?:ar|mask)|hands? control off|camera off|hand tracking off)\b/, () => ({ action: { kind: 'ar', on: false }, reply: 'Standing by.' })],
+  [/\b(?:mask on|engage (?:ar|mask)|hands? control on|camera on|hand tracking on)\b/, () => ({ action: { kind: 'ar', on: true }, reply: 'Mask engaged, Sir. Hand tracking online.' })],
+
+  [/\b(?:thermal )?over ?heat\b/, () => preset('thermal-overheat', 'Warning: pushing cylinder walls past thermal limits.')],
+  [/\bpeak efficiency\b/, () => preset('peak-efficiency', 'Peak efficiency profile loaded, Sir.')],
+  [/\bcold idle\b/, () => preset('cold-idle', 'Cold idle. All systems nominal.')],
+  [/\bhigh conduction\b/, () => preset('high-conduction', 'High-conduction materials loaded.')],
 
   [
     /\b(?:set|change|put)\s+(?:the\s+)?(?:engine\s+)?(?:rpm|revs?)(?:\s+(?:to|at))?\s+(.+)$|^rpm\s+(.+)$/,
@@ -93,41 +99,44 @@ const RULES: Rule[] = [
       const n = parseSpokenNumber((m[1] ?? m[2] ?? '').trim());
       if (n === null) return null;
       const value = Math.round(Math.min(RPM_MAX, Math.max(RPM_MIN, n)));
-      return { action: { kind: 'rpm', value }, reply: `${value} rpm.` };
+      return { action: { kind: 'rpm', value }, reply: `Setting the engine to ${value} rpm, Sir.` };
     },
   ],
 
-  [/\bultra\b/, () => theme('ultra', 'Ultra theme.')],
-  [/\bred room\b/, () => theme('red', 'Red Room.')],
-  [/\b(?:deep space|dark (?:theme|mode))\b/, () => theme('dark', 'Deep Space.')],
-  [/\bmoss(?: green)?\b/, () => theme('moss', 'Moss Green.')],
-  [/\bchristmas\b/, () => theme('christmas', 'Christmas theme.')],
-  [/\blight (?:theme|mode)\b/, () => theme('light', 'Light theme.')],
+  [/\bultra\b/, () => theme('ultra', 'Switching to Ultra thermal-reactive telemetry.')],
+  [/\bred room\b/, () => theme('red', 'Red Room protocol active.')],
+  [/\b(?:deep space|dark (?:theme|mode))\b/, () => theme('dark', 'Deep Space, Sir.')],
+  [/\bmoss(?: green)?\b/, () => theme('moss', 'Moss Green engaged.')],
+  [/\bchristmas\b/, () => theme('christmas', 'Festive mode, Sir.')],
+  [/\blight (?:theme|mode)\b/, () => theme('light', 'Light theme engaged.')],
 
-  [/\bexplode(?:d)?\b/, () => ({ action: { kind: 'view', view: 'exploded' }, reply: 'Exploding the engine.' })],
-  [/\b(?:assemble|normal view)\b/, () => ({ action: { kind: 'view', view: 'normal' }, reply: 'Assembled.' })],
-  [/\bcut ?away\b/, () => ({ action: { kind: 'view', view: 'cutaway' }, reply: 'Cutaway view.' })],
+  [/\bexplode(?:d)?\b/, () => ({ action: { kind: 'view', view: 'exploded' }, reply: 'Separating components, Sir.' })],
+  [/\b(?:assemble|normal view)\b/, () => ({ action: { kind: 'view', view: 'normal' }, reply: 'Reassembling the engine.' })],
+  [/\bcut ?away\b/, () => ({ action: { kind: 'view', view: 'cutaway' }, reply: 'Engaging cutaway inspection view.' })],
 
   [/\b(?:shift up|gear up|up ?shift)\b/, () => ({ action: { kind: 'shift', dir: 1 }, reply: 'Shifting up.' })],
   [/\b(?:shift down|gear down|down ?shift)\b/, () => ({ action: { kind: 'shift', dir: -1 }, reply: 'Shifting down.' })],
 
-  [/\bslow ?(?:motion|mo)\b/, () => ({ action: { kind: 'timeScale', value: 0.25 }, reply: 'Slow motion.' })],
-  [/\b(?:normal|full) speed\b|\breal ?time\b/, () => ({ action: { kind: 'timeScale', value: 1 }, reply: 'Normal speed.' })],
+  [/\bslow ?(?:motion|mo)\b/, () => ({ action: { kind: 'timeScale', value: 0.25 }, reply: 'Slow motion, Sir.' })],
+  [/\b(?:normal|full) speed\b|\breal ?time\b/, () => ({ action: { kind: 'timeScale', value: 1 }, reply: 'Back to real time.' })],
 
   [/\b(?:show (?:the )?(?:ui|interface|panels)|exit presentation(?: mode)?|leave presentation(?: mode)?)\b/, () => ({ action: { kind: 'ui', hidden: false }, reply: 'Interface restored.' })],
-  [/\b(?:hide (?:the )?(?:ui|interface|panels)|presentation mode)\b/, () => ({ action: { kind: 'ui', hidden: true }, reply: 'Presentation mode.' })],
+  [/\b(?:hide (?:the )?(?:ui|interface|panels)|presentation mode)\b/, () => ({ action: { kind: 'ui', hidden: true }, reply: 'Presentation mode, Sir.' })],
 
-  [/\b(?:rev|revs|full throttle|red ?line)\b/, () => ({ action: { kind: 'rpm', value: REV_COMMAND_RPM }, reply: 'Full throttle.' })],
-  [/\bidle\b/, () => ({ action: { kind: 'rpm', value: IDLE_COMMAND_RPM }, reply: 'Idle.' })],
+  [/\b(?:rev|revs|full throttle|red ?line)\b/, () => ({ action: { kind: 'rpm', value: REV_COMMAND_RPM }, reply: 'Full throttle. Brace yourself, Sir.' })],
+  [/\bidle\b/, () => ({ action: { kind: 'rpm', value: IDLE_COMMAND_RPM }, reply: 'Returning to idle.' })],
 
-  [/\b(?:pause|freeze|stop (?:the )?simulation)\b/, () => ({ action: { kind: 'play', on: false }, reply: 'Paused.' })],
-  [/\b(?:play|resume|unpause|start(?: (?:the )?simulation)?)\b/, () => ({ action: { kind: 'play', on: true }, reply: 'Running.' })],
+  [/\b(?:pause|freeze|stop (?:the )?simulation)\b/, () => ({ action: { kind: 'play', on: false }, reply: 'Simulation paused.' })],
+  [/\b(?:play|resume|unpause|start(?: (?:the )?simulation)?)\b/, () => ({ action: { kind: 'play', on: true }, reply: 'Simulation running.' })],
 ];
 
-/** Turns what was heard ("Hey Jarvis, set RPM to 3,000") into a command, or null when nothing matches. */
+/** Turns what was heard ("Hey Jarvis, set RPM to 3,000") into a command, or null when nothing matches. Just "Jarvis" asks for suggestions. */
 export function parseJarvisCommand(heard: string): JarvisCommand | null {
   const text = normalize(heard);
-  if (!text) return null;
+  if (!text) {
+    const bare = heard.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    return /^(?:hey |okay |ok )?jarvis$/.test(bare) ? { action: { kind: 'suggest' }, reply: 'At your service, Sir.' } : null;
+  }
   for (const [re, build] of RULES) {
     const m = text.match(re);
     if (m) {
@@ -138,37 +147,85 @@ export function parseJarvisCommand(heard: string): JarvisCommand | null {
   return null;
 }
 
+/* ------------------------------------------------------------------ proactive suggestions */
+
+/** Live app state used to pick relevant suggestions. */
+export interface JarvisContext {
+  arOn: boolean;
+  rpm: number;
+  view: string;
+}
+
+export interface JarvisSuggestions {
+  spoken: string;
+  items: { say: string; why: string }[];
+}
+
+/** Three things worth saying right now, based on the current simulation state. */
+export function buildSuggestions(ctx?: JarvisContext): JarvisSuggestions {
+  const items = [
+    ctx?.arOn ? { say: 'mask off', why: 'to release hand controls' } : { say: 'engage AR', why: 'for hand controls' },
+    (ctx?.rpm ?? 0) >= 4000 ? { say: 'idle', why: 'to bring the revs down' } : { say: 'thermal overheat', why: 'to test material limits' },
+    ctx?.view === 'exploded' ? { say: 'cutaway', why: 'for an inspection view' } : { say: 'guided tour', why: 'for a full walkthrough' },
+  ];
+  const [a, b, c] = items;
+  return { items, spoken: `At your service. You can say '${a.say}' ${a.why}, '${b.say}' ${b.why}, or '${c.say}' ${c.why}.` };
+}
+
 /* ------------------------------------------------------------------ spoken confirmations */
 
 let speaking = false;
 let quietUntil = 0;
+let spokeAt = 0;
+let speakId = 0;
+let lastSpoken = '';
+let lastSpokenAt = -1e9;
+
+function plain(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
 
 /** True while J.A.R.V.I.S. is talking (and a moment after), so the mic does not "hear" its own replies. */
 export function isJarvisSpeaking(): boolean {
-  return speaking || performance.now() < quietUntil;
+  const now = performance.now();
+  return (speaking && now - spokeAt < 20000) || now < quietUntil;
 }
 
-/** Speaks a short confirmation with the app's chosen voice (see src/engine/speech.ts). */
+/** True when a transcript is just J.A.R.V.I.S.'s own last reply picked up by the microphone. */
+function isJarvisEcho(heard: string): boolean {
+  if (performance.now() - lastSpokenAt > 12000) return false;
+  const h = plain(heard).replace(/^(?:hey |okay |ok )?jarvis\s*/, '');
+  return h.length >= 6 && lastSpoken.includes(h);
+}
+
+/** Speaks a short confirmation right away (any pending utterance is cancelled first) in the brisk J.A.R.V.I.S. voice. */
 export function sayJarvis(text: string): void {
   if (!isSpeechSupported()) return;
   try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const id = ++speakId;
     const u = new SpeechSynthesisUtterance(text);
-    const voice = resolveVoice();
-    if (voice) u.voice = voice;
-    u.rate = SPEECH_RATE;
-    u.pitch = SPEECH_PITCH;
+    const voice = resolveJarvisVoice();
+    if (voice) {
+      u.voice = voice;
+      u.lang = voice.lang;
+    }
+    u.rate = JARVIS_RATE;
+    u.pitch = JARVIS_PITCH;
+    u.volume = 1;
     const done = () => {
+      if (id !== speakId) return; // a newer reply replaced this one
       speaking = false;
-      quietUntil = performance.now() + 600;
-    };
-    u.onstart = () => {
-      speaking = true;
+      quietUntil = performance.now() + 500;
     };
     u.onend = done;
     u.onerror = done;
-    quietUntil = performance.now() + 1500; // covers the delay before the voice actually starts
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(u);
+    speaking = true;
+    spokeAt = performance.now();
+    lastSpoken = plain(text);
+    lastSpokenAt = spokeAt;
+    synth.speak(u);
   } catch {
     /* no voice available: the HUD pill still shows the reply */
   }
@@ -287,8 +344,42 @@ export function subscribeVoiceModel(cb: ModelListener): () => void {
   return whisper.subscribe(cb);
 }
 
-/** The Voice button is available wherever the microphone API exists (desktop, VS Code, Tauri, Android). */
-export function isVoiceCommandSupported(): boolean {
+/* ------------------------------------------------------------------ hybrid listener */
+
+/** Browser SpeechRecognition (fast, needs the speech service online). */
+interface JarvisAlternative {
+  transcript: string;
+}
+interface JarvisResult {
+  isFinal: boolean;
+  length: number;
+  [index: number]: JarvisAlternative;
+}
+interface JarvisResultEvent {
+  resultIndex: number;
+  results: { length: number; [index: number]: JarvisResult };
+}
+interface JarvisRecognition {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives: number;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onresult: ((e: JarvisResultEvent) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  start(): void;
+  abort(): void;
+}
+type JarvisRecognitionCtor = new () => JarvisRecognition;
+
+function getRecognitionCtor(): JarvisRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { SpeechRecognition?: JarvisRecognitionCtor; webkitSpeechRecognition?: JarvisRecognitionCtor };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function hasMic(): boolean {
   try {
     return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof Worker !== 'undefined';
   } catch {
@@ -296,13 +387,18 @@ export function isVoiceCommandSupported(): boolean {
   }
 }
 
-/* ------------------------------------------------------------------ microphone + VAD listener */
+/** The Voice button is available wherever a recogniser or the microphone API exists (desktop, VS Code, Tauri, Android). */
+export function isVoiceCommandSupported(): boolean {
+  return hasMic() || getRecognitionCtor() !== null;
+}
+
+export type VoiceMode = 'fast' | 'offline';
 
 const TARGET_RATE = 16000;
 const FRAME_SIZE = 2048;
 const MIN_SPEECH_S = 0.4;
-const MAX_SPEECH_S = 3.5;
-const SILENCE_S = 0.55;
+const MAX_SPEECH_S = 2.2;
+const SILENCE_S = 0.32;
 const PRE_ROLL_S = 0.25;
 const MIN_THRESHOLD = 0.015; // RMS (0..1) a voice must exceed
 const NOISE_MARGIN = 3; // threshold = ambient noise x this
@@ -326,27 +422,38 @@ export interface JarvisListenerEvents {
   /** Final phrases heard (best guess first) */
   onHeard: (alternatives: string[]) => void;
   onListening: (listening: boolean) => void;
+  /** Which engine is active */
+  onMode: (mode: VoiceMode) => void;
   /** `fatal` = listening stopped for good (permission denied, no mic, model failed...) */
   onError: (message: string, fatal: boolean) => void;
 }
 
-/** Continuous offline listener: records one phrase at a time (energy VAD) and transcribes it with Whisper. */
+/**
+ * Hybrid listener. Starts with the browser's SpeechRecognition when online; on any recogniser error, when the
+ * connection drops, or where it does not exist at all, it switches to offline Whisper without stopping.
+ */
 export class JarvisListener {
   private active = false;
+  private mode: VoiceMode | null = null;
   private session = 0;
+
+  // fast (SpeechRecognition)
+  private rec: JarvisRecognition | null = null;
+  private fastTimer = 0;
+  private preloadTimer = 0;
+  private startedAt = 0;
+  private quickEnds = 0;
+
+  // offline (Whisper)
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private proc: ScriptProcessorNode | null = null;
   private sink: GainNode | null = null;
   private unsub: (() => void) | null = null;
-
-  // resampler state
   private ratio = 3;
   private tail: Float32Array = new Float32Array(0);
   private frac = 0;
-
-  // VAD state
   private noise = 0.005;
   private recording = false;
   private chunks: Float32Array[] = [];
@@ -354,11 +461,10 @@ export class JarvisListener {
   private silent = 0;
   private preRoll: Float32Array[] = [];
   private preRollLen = 0;
-
   private busy = false;
   private queued: Float32Array | null = null;
 
-  constructor(private readonly events: JarvisListenerEvents) {}
+  constructor(private readonly events: JarvisListenerEvents, private readonly lang = 'en-US') {}
 
   get isActive(): boolean {
     return this.active;
@@ -371,8 +477,124 @@ export class JarvisListener {
       return false;
     }
     this.active = true;
+    const Ctor = getRecognitionCtor();
+    if (Ctor && navigator.onLine) this.startFast(Ctor);
+    else this.startOffline();
+    return true;
+  }
+
+  stop(): void {
+    this.active = false;
+    this.session++;
+    this.mode = null;
+    this.teardownFast();
+    this.teardownOffline();
+    this.events.onListening(false);
+  }
+
+  private emitHeard(alts: string[]): void {
+    if (!this.active || alts.length === 0 || isJarvisSpeaking() || isJarvisEcho(alts[0])) return;
+    this.events.onHeard(alts);
+  }
+
+  /** Seamless hand-over to Whisper (keeps `active`, the UI just changes its label). */
+  private switchToOffline(): void {
+    if (!this.active || this.mode === 'offline') return;
+    this.teardownFast();
+    this.startOffline();
+  }
+
+  /* ---------------------------------------------------------------- fast online */
+
+  private readonly onOffline = (): void => this.switchToOffline();
+
+  private startFast(Ctor: JarvisRecognitionCtor): void {
+    this.mode = 'fast';
+    this.events.onMode('fast');
+    this.quickEnds = 0;
+    window.addEventListener('offline', this.onOffline);
+    // Warm the Whisper cache in the background so the offline fallback is instant (and works in Airplane Mode later)
+    this.preloadTimer = window.setTimeout(() => whisper.load(), 4000);
+    this.beginFast(Ctor);
+  }
+
+  private teardownFast(): void {
+    window.removeEventListener('offline', this.onOffline);
+    window.clearTimeout(this.fastTimer);
+    window.clearTimeout(this.preloadTimer);
+    const rec = this.rec;
+    this.rec = null;
+    if (rec) {
+      rec.onstart = null;
+      rec.onend = null;
+      rec.onerror = null;
+      rec.onresult = null;
+      try {
+        rec.abort();
+      } catch {
+        /* already stopped */
+      }
+    }
+  }
+
+  private beginFast(Ctor: JarvisRecognitionCtor): void {
+    if (!this.active || this.mode !== 'fast' || this.rec) return;
+    const rec = new Ctor();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = this.lang;
+    rec.maxAlternatives = 3;
+    rec.onstart = () => this.events.onListening(true);
+    rec.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (!r.isFinal) continue;
+        const alts: string[] = [];
+        for (let a = 0; a < r.length; a++) {
+          const t = r[a].transcript.trim();
+          if (t) alts.push(t);
+        }
+        this.emitHeard(alts);
+      }
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return; // normal: the session simply restarts
+      this.switchToOffline(); // network, service-not-allowed, not-allowed, language-not-supported...
+    };
+    rec.onend = () => {
+      this.rec = null;
+      if (!this.active || this.mode !== 'fast') return;
+      this.quickEnds = performance.now() - this.startedAt < 1500 ? this.quickEnds + 1 : 0;
+      if (this.quickEnds >= 4) {
+        this.switchToOffline();
+        return;
+      }
+      this.fastTimer = window.setTimeout(() => this.beginFast(Ctor), Math.min(2000, 150 * 2 ** this.quickEnds));
+    };
+    this.rec = rec;
+    this.startedAt = performance.now();
+    try {
+      rec.start();
+    } catch {
+      this.rec = null;
+      this.switchToOffline();
+    }
+  }
+
+  /* ---------------------------------------------------------------- offline whisper */
+
+  private startOffline(): void {
+    if (!hasMic()) {
+      this.active = false;
+      this.mode = null;
+      this.events.onError('Offline voice needs microphone access, which is not available here.', true);
+      return;
+    }
+    this.mode = 'offline';
+    this.events.onMode('offline');
     const session = ++this.session;
     whisper.load();
+    this.unsub?.();
     this.unsub = whisper.subscribe((s) => {
       if (s.phase === 'error' && this.active && session === this.session) {
         this.events.onError(`Offline voice model failed to load: ${whisper.error || 'unknown error'}`, true);
@@ -380,18 +602,14 @@ export class JarvisListener {
       }
     });
     void this.openMic(session);
-    return true;
   }
 
-  stop(): void {
-    this.active = false;
-    this.session++;
+  private teardownOffline(): void {
     this.unsub?.();
     this.unsub = null;
     this.closeMic();
     this.resetVad();
     this.queued = null;
-    this.events.onListening(false);
   }
 
   private async openMic(session: number): Promise<void> {
@@ -425,7 +643,8 @@ export class JarvisListener {
     } catch (err) {
       if (session !== this.session) return;
       this.active = false;
-      this.closeMic();
+      this.mode = null;
+      this.teardownOffline();
       const name = err instanceof DOMException ? err.name : '';
       const msg =
         name === 'NotAllowedError' || name === 'SecurityError'
@@ -543,7 +762,7 @@ export class JarvisListener {
     const session = this.session;
     try {
       const text = cleanTranscript(await whisper.transcribe(clip));
-      if (this.active && session === this.session && text && !isJarvisSpeaking()) this.events.onHeard([text]);
+      if (session === this.session && text) this.emitHeard([text]);
     } catch (err) {
       if (this.active && session === this.session) this.events.onError(err instanceof Error ? err.message : 'Transcription failed.', false);
     } finally {

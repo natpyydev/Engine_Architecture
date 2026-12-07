@@ -264,11 +264,14 @@ export const App: React.FC = () => {
           if (isMobile) return 'Presentation mode is for larger screens.';
           setZen(a.hidden);
           break;
+        case 'tour':
+          startTour();
+          break;
       }
     },
-    [applyPreset, explodeAmount, isMobile, setTheme, shiftDown, shiftUp]
+    [applyPreset, explodeAmount, isMobile, setTheme, shiftDown, shiftUp, startTour]
   );
-  const voice = useJarvisVoice(runVoiceCommand);
+  const voice = useJarvisVoice(runVoiceCommand, { arOn: handControl, rpm, view: viewMode });
 
   // Keyboard: E = shift up, Q = shift down (ignored while typing in a field)
   useEffect(() => {

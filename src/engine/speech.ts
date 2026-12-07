@@ -75,6 +75,11 @@ export function takeSentences(text: string, final: boolean): { sentences: string
 export const SPEECH_RATE = 1.02;
 export const SPEECH_PITCH = 1.0;
 
+/** J.A.R.V.I.S. confirmations: brisker and slightly deeper than the tutor voice. */
+export const JARVIS_RATE = 1.12;
+export const JARVIS_PITCH = 0.95;
+const JARVIS_VOICE_PREFERENCE = [/\bdaniel\b/i, /\barthur\b/i, /google uk english male/i, /\balex\b/i];
+
 const VOICE_STORAGE_KEY = 'physics-engine-lab-tts-voice';
 
 /** Name fragments of clearer voices, best first (matched case-insensitively). */
@@ -135,6 +140,19 @@ export function resolveVoice(): SpeechSynthesisVoice | undefined {
   const voices = getEnglishVoices();
   const saved = getSavedVoiceName();
   return (saved ? voices.find((v) => v.name === saved) : undefined) ?? voices[0];
+}
+
+/** Voice for J.A.R.V.I.S.: the user's saved choice, else a crisp preferred voice (Daniel, Arthur, Google UK English Male, Alex), else the best English voice. */
+export function resolveJarvisVoice(): SpeechSynthesisVoice | undefined {
+  const voices = getEnglishVoices();
+  const saved = getSavedVoiceName();
+  const chosen = saved ? voices.find((v) => v.name === saved) : undefined;
+  if (chosen) return chosen;
+  for (const re of JARVIS_VOICE_PREFERENCE) {
+    const v = voices.find((x) => re.test(x.name));
+    if (v) return v;
+  }
+  return voices[0];
 }
 
 /**

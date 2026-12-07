@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /**
- * Offline speech-to-text worker (Whisper tiny.en, ~40 MB quantised).
+ * Offline speech-to-text worker (Whisper tiny.en). Tries WebGPU first (near-instant on Mac / PC GPUs), then falls back to wasm.
  *
  * Same runtime setup as physicsAiWorker.ts: ONNX Runtime wasm files are served from the app's own origin
  * (public/ort), and the model is kept in the browser Cache API by transformers.js after the first download,
@@ -28,7 +28,8 @@ const looseEnv = env as unknown as {
   backends: { onnx: { wasm?: { wasmPaths?: string; numThreads?: number; proxy?: boolean } } };
 };
 
-const MODELS: { id: string; options: Record<string, unknown> }[] = [
+const WEBGPU_MODEL = { id: 'onnx-community/whisper-tiny.en', options: { dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' } } };
+const WASM_MODELS: { id: string; options: Record<string, unknown> }[] = [
   { id: 'onnx-community/whisper-tiny.en', options: { dtype: 'q8' } },
   { id: 'Xenova/whisper-tiny.en', options: { quantized: true } },
 ];
@@ -37,9 +38,14 @@ const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const post = (msg: WhisperResponse) => ctx.postMessage(msg);
 
 let transcriber: Transcriber | null = null;
+let device: 'webgpu' | 'wasm' = 'wasm';
 let loading: Promise<void> | null = null;
+let configured = false;
+let progressCb: ((e: { status?: string; file?: string; loaded?: number; total?: number }) => void) | null = null;
 
 function configureEnv(wasmBase?: string) {
+  if (configured) return;
+  configured = true;
   looseEnv.allowLocalModels = false;
   looseEnv.allowRemoteModels = true;
   looseEnv.useBrowserCache = true; // Cache API: offline after the first download
@@ -51,9 +57,32 @@ function configureEnv(wasmBase?: string) {
   }
 }
 
+async function hasWebGpu(): Promise<boolean> {
+  try {
+    const gpu = (self.navigator as unknown as { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu;
+    return !!gpu && !!(await gpu.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
+/** Builds the pipeline on the requested device; returns null when every candidate model failed. */
+async function build(want: 'webgpu' | 'wasm'): Promise<{ t: Transcriber; id: string } | null> {
+  const candidates = want === 'webgpu' ? [WEBGPU_MODEL] : WASM_MODELS;
+  for (const m of candidates) {
+    try {
+      const t = await createPipeline('automatic-speech-recognition', m.id, { ...m.options, device: want, progress_callback: progressCb });
+      return { t, id: m.id };
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return null;
+}
+
 function loadModel(wasmBase?: string): Promise<void> {
   if (transcriber) {
-    post({ type: 'ready', modelId: 'whisper-tiny.en' });
+    post({ type: 'ready', modelId: `whisper-tiny.en (${device})` });
     return Promise.resolve();
   }
   if (loading) return loading;
@@ -62,7 +91,7 @@ function loadModel(wasmBase?: string): Promise<void> {
       configureEnv(wasmBase);
       const files = new Map<string, { loaded: number; total: number }>();
       let lastPost = 0;
-      const onProgress = (e: { status?: string; file?: string; loaded?: number; total?: number }) => {
+      progressCb = (e) => {
         if (e.status !== 'progress' || !e.file || typeof e.loaded !== 'number' || typeof e.total !== 'number') return;
         files.set(e.file, { loaded: e.loaded, total: e.total });
         const now = performance.now();
@@ -76,18 +105,15 @@ function loadModel(wasmBase?: string): Promise<void> {
         });
         post({ type: 'progress', progress: total > 0 ? loaded / total : 0, loadedBytes: loaded, totalBytes: total });
       };
-      let lastError: unknown = null;
-      for (const m of MODELS) {
-        try {
-          files.clear();
-          transcriber = await createPipeline('automatic-speech-recognition', m.id, { ...m.options, device: 'wasm', progress_callback: onProgress });
-          post({ type: 'ready', modelId: m.id });
-          return;
-        } catch (err) {
-          lastError = err;
-        }
+      let built = (await hasWebGpu()) ? await build('webgpu') : null;
+      device = built ? 'webgpu' : 'wasm';
+      if (!built) {
+        files.clear();
+        built = await build('wasm');
       }
-      throw lastError;
+      if (!built) throw new Error('Could not load the Whisper model (no cached copy and no connection?).');
+      transcriber = built.t;
+      post({ type: 'ready', modelId: `${built.id} (${device})` });
     } catch (err) {
       transcriber = null;
       post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
@@ -98,15 +124,30 @@ function loadModel(wasmBase?: string): Promise<void> {
   return loading;
 }
 
+async function run(audio: Float32Array): Promise<string> {
+  const out = await transcriber!(audio, { return_timestamps: false });
+  const first = Array.isArray(out) ? out[0] : out;
+  return first && typeof (first as { text?: unknown }).text === 'string' ? (first as { text: string }).text : '';
+}
+
 async function transcribe(id: number, audio: Float32Array) {
   if (!transcriber) {
     post({ type: 'error', id, message: 'The offline voice model is not loaded.' });
     return;
   }
   try {
-    const out = await transcriber(audio, { return_timestamps: false });
-    const first = Array.isArray(out) ? out[0] : out;
-    const text = first && typeof (first as { text?: unknown }).text === 'string' ? (first as { text: string }).text : '';
+    let text: string;
+    try {
+      text = await run(audio.slice());
+    } catch (err) {
+      if (device !== 'webgpu') throw err;
+      // WebGPU failed at inference time: rebuild on wasm once and retry
+      const built = await build('wasm');
+      if (!built) throw err;
+      transcriber = built.t;
+      device = 'wasm';
+      text = await run(audio);
+    }
     post({ type: 'result', id, text });
   } catch (err) {
     post({ type: 'error', id, message: err instanceof Error ? err.message : String(err) });
