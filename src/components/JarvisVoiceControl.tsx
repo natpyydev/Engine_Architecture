@@ -12,9 +12,11 @@ import {
   VoiceModelStatus,
   buildSuggestions,
   getJarvisLang,
+  idleCheckIn,
   isJarvisSpeaking,
   isVoiceCommandSupported,
   languageConfirmation,
+  nextBanter,
   parseJarvisCommand,
   sayJarvis,
   setJarvisLang,
@@ -25,6 +27,8 @@ import { JarvisCoreOrb, OrbState } from './JarvisCoreOrb';
 const HUD_MS = 2500;
 const ERROR_MS = 4500;
 const SUGGESTIONS_MS = 15000;
+const IDLE_CHECKIN_MS = 25000;
+const MIN_BANTER_CHARS = 2;
 
 interface HudEvent {
   id: number;
@@ -147,6 +151,22 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
     [show, changeLang]
   );
 
+  // Idle check-in: one soft line per listening session after ~25 s without speech
+  const idleTimer = useRef(0);
+  const idleDone = useRef(false);
+  const armIdle = useCallback(() => {
+    window.clearTimeout(idleTimer.current);
+    if (idleDone.current) return;
+    idleTimer.current = window.setTimeout(() => {
+      idleTimer.current = 0;
+      if (idleDone.current) return;
+      idleDone.current = true;
+      const line = idleCheckIn();
+      sayJarvis(line);
+      show({ heard: '…', reply: line }, HUD_MS + 1500);
+    }, IDLE_CHECKIN_MS);
+  }, [show]);
+
   const getListener = useCallback((): JarvisListener => {
     if (!listenerRef.current) {
       listenerRef.current = new JarvisListener(
@@ -160,6 +180,7 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
           show({ heard: message, reply: null, error: true }, ERROR_MS);
         },
         onHeard: (alternatives) => {
+          armIdle(); // the user is talking: restart the quiet timer
           // Use the first alternative that is a command; otherwise show what was heard
           for (const alt of alternatives) {
             const cmd = parseJarvisCommand(alt);
@@ -168,14 +189,17 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
               return;
             }
           }
-          show({ heard: alternatives[0], reply: null }, HUD_MS);
+          const heard = alternatives[0];
+          const banter = heard.trim().length >= MIN_BANTER_CHARS ? nextBanter() : null;
+          if (banter) sayJarvis(banter);
+          show({ heard, reply: banter }, HUD_MS);
         },
         },
         JARVIS_LANGS[getJarvisLang()].code
       );
     }
     return listenerRef.current;
-  }, [show, runCommand, pushLive]);
+  }, [show, runCommand, pushLive, armIdle]);
 
   const toggle = useCallback(() => {
     const l = getListener();
@@ -198,6 +222,16 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
 
   const setLang = useCallback((next: JarvisLang) => changeLang(next, languageConfirmation(next), JARVIS_LANGS[next].native), [changeLang]);
 
+  useEffect(() => {
+    if (!active) {
+      window.clearTimeout(idleTimer.current);
+      idleTimer.current = 0;
+      idleDone.current = false; // a new listening session may check in once again
+      return;
+    }
+    if (listening && idleTimer.current === 0 && !idleDone.current) armIdle();
+  }, [active, listening, armIdle]);
+
   useEffect(() => subscribeVoiceModel(setModel), []);
 
   useEffect(
@@ -205,6 +239,7 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
       listenerRef.current?.stop();
       timers.current.forEach((t) => window.clearTimeout(t));
       window.clearTimeout(suggestTimer.current);
+      window.clearTimeout(idleTimer.current);
     },
     []
   );
@@ -313,7 +348,7 @@ const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ vo
       </>
     ) : (
       <>
-        Heard: <span className="font-mono">&ldquo;{e.heard}&rdquo;</span> (not a command)
+        Heard: <span className="font-mono">&ldquo;{e.heard}&rdquo;</span>
       </>
     );
   } else if (heard) {

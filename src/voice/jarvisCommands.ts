@@ -513,6 +513,65 @@ export function parseJarvisCommand(heard: string): JarvisCommand | null {
   return null;
 }
 
+/* ------------------------------------------------------------------ banter */
+
+/** Playful replies for speech that is not a command, per language (rotated at random, never the same line twice in a row). */
+const BANTER: Record<JarvisLang, string[]> = {
+  en: [
+    "I didn't quite catch that. Speak up, little cutie.",
+    "Aren't you speaking, little cutie? Try saying 'Jarvis, what can you do?'",
+    'My acoustic sensors are puzzled by that one. Care to rephrase?',
+    'Fascinating words, though sadly not in my engine command matrix.',
+  ],
+  fil: [
+    'Hindi ko masyadong nakuha iyon. Magsalita ka nang malinaw, cutie.',
+    "Nagsasalita ka ba, little cutie? Subukan mong sabihin ang 'taas kambyo'.",
+    'Naguguluhan ang mga sensor ko sa sinabi mo. Pwede mo bang ulitin?',
+    'Nakakaintriga ang mga salita mo, pero wala iyan sa command matrix ng makina ko.',
+  ],
+  ja: [
+    'よく聞き取れませんでした。もう少し大きな声でお願いします、かわいい方。',
+    '話していますか、かわいい方？「ジャービス、何ができる？」と言ってみてください。',
+    '音響センサーが混乱しています。言い換えていただけますか？',
+    '興味深いお言葉ですが、残念ながらエンジンのコマンド表にはありません。',
+  ],
+  es: [
+    'No lo capté del todo. Habla más fuerte, pequeño cutie.',
+    "¿No estás hablando, pequeño cutie? Prueba a decir 'Jarvis, ¿qué puedes hacer?'",
+    'Mis sensores acústicos están desconcertados. ¿Podrías reformularlo?',
+    'Palabras fascinantes, aunque lamentablemente no están en mi matriz de comandos del motor.',
+  ],
+};
+
+const IDLE_LINES: Record<JarvisLang, string> = {
+  en: "Aren't you speaking, little cutie? Systems are standing by.",
+  fil: 'Hindi ka ba magsasalita, little cutie? Nakahanda ang mga sistema.',
+  ja: 'お話しにならないのですか、かわいい方？システムは待機中です。',
+  es: '¿No vas a hablar, pequeño cutie? Los sistemas están en espera.',
+};
+
+export const BANTER_COOLDOWN_MS = 3500;
+let lastBanterAt = -1e9;
+let lastBanterIdx = -1;
+
+/** A random banter line for unrecognised speech, or null while the ~3.5 s cooldown is running (background chatter never spams audio). */
+export function nextBanter(): string | null {
+  const now = performance.now();
+  if (now - lastBanterAt < BANTER_COOLDOWN_MS) return null;
+  const lines = BANTER[currentLang];
+  let i = Math.floor(Math.random() * lines.length);
+  if (i === lastBanterIdx) i = (i + 1) % lines.length;
+  lastBanterIdx = i;
+  lastBanterAt = now;
+  return lines[i];
+}
+
+/** The soft check-in line for a quiet listening session, in the active language. */
+export function idleCheckIn(): string {
+  lastBanterAt = performance.now();
+  return IDLE_LINES[currentLang];
+}
+
 /* ------------------------------------------------------------------ proactive suggestions */
 
 /** Live app state used to pick relevant suggestions. */
