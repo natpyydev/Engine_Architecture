@@ -142,8 +142,44 @@ export function resolveVoice(): SpeechSynthesisVoice | undefined {
   return (saved ? voices.find((v) => v.name === saved) : undefined) ?? voices[0];
 }
 
-/** Voice for J.A.R.V.I.S.: the user's saved choice, else a crisp preferred voice (Daniel, Arthur, Google UK English Male, Alex), else the best English voice. */
-export function resolveJarvisVoice(): SpeechSynthesisVoice | undefined {
+/** Primary language subtags that count as a match for a BCP-47 code (Filipino voices are tagged `fil` or `tl`). */
+function langPrefixes(code: string): string[] {
+  const primary = code.toLowerCase().split(/[-_]/)[0];
+  return primary === 'fil' || primary === 'tl' ? ['fil', 'tl'] : [primary];
+}
+
+/** Installed voices for any language (e.g. `ja-JP`), best first: exact region, then natural / Google / on-device voices. */
+export function getVoicesForLang(code: string): SpeechSynthesisVoice[] {
+  try {
+    if (!isSpeechSupported()) return [];
+    const prefixes = langPrefixes(code);
+    const want = code.replace('_', '-').toLowerCase();
+    const rank = (v: SpeechSynthesisVoice): number => {
+      const name = v.name.toLowerCase();
+      const kw = PREFERRED_VOICE_KEYWORDS.findIndex((k) => name.includes(k));
+      let score = kw >= 0 ? 1000 - kw * 50 : 0;
+      if (v.lang.replace('_', '-').toLowerCase() === want) score += 20;
+      if (v.localService) score += 8;
+      if (POOR_VOICE_PATTERN.test(v.name)) score -= 500;
+      return score;
+    };
+    const seen = new Set<string>();
+    return window.speechSynthesis
+      .getVoices()
+      .filter((v) => prefixes.includes(v.lang.replace('_', '-').toLowerCase().split('-')[0]) && !seen.has(v.name) && !!seen.add(v.name))
+      .sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Voice for J.A.R.V.I.S. in `lang` (BCP-47, default en-US). English: the user's saved choice, else a crisp preferred voice
+ * (Daniel, Arthur, Google UK English Male, Alex), else the best English voice. Other languages: the best installed voice
+ * for that language, or undefined so the caller can set `utterance.lang` and let the browser pick.
+ */
+export function resolveJarvisVoice(lang = 'en-US'): SpeechSynthesisVoice | undefined {
+  if (!/^en([-_]|$)/i.test(lang)) return getVoicesForLang(lang)[0];
   const voices = getEnglishVoices();
   const saved = getSavedVoiceName();
   const chosen = saved ? voices.find((v) => v.name === saved) : undefined;

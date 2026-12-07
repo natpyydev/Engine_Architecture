@@ -18,11 +18,11 @@ import { ViewMode } from './engine/types';
 import { EXPERIMENT_PRESETS, ExperimentPreset, presetEngineParams } from './engine/experimentPresets';
 import { ThemeToggle } from './components/ThemeToggle';
 import { Theme, ultraStageFor, useTheme } from './theme';
-import { getWallThermalState } from './engine/thermodynamics';
+import { getCycleSummary, getWallThermalState } from './engine/thermodynamics';
 import { PhysicsAssistant } from './components/PhysicsAssistant';
 import { AudioControls } from './components/AudioControls';
 import { JarvisMicButton, JarvisPill, useJarvisVoice } from './components/JarvisVoiceControl';
-import { EXPLODE_COMMAND_AMOUNT, JarvisCommand } from './voice/jarvisCommands';
+import { EXPLODE_COMMAND_AMOUNT, JarvisCommand, LAUNCH_SHIFT_RPM, RPM_MAX, buildStatusReport, jarvisText, sayJarvis } from './voice/jarvisCommands';
 import { IntroOverlay, readIntroHidden } from './components/IntroOverlay';
 import { GuidedTour, TourSetup } from './components/GuidedTour';
 import { GravityOrbitsSandbox } from './components/GravityOrbitsSandbox';
@@ -44,6 +44,8 @@ import {
 import { Pause, Play, SlidersHorizontal, BarChart3, Bot, Hand, Cog, ChevronUp, ChevronDown, Eye, EyeOff, Maximize2, Minimize2, HelpCircle, Compass } from 'lucide-react';
 
 const DEFAULT_RPM = 3000;
+/** Safety stop for a launch pull that cannot reach the redline window (e.g. very low heat input). */
+const LAUNCH_TIMEOUT_MS = 90000;
 
 /** Circular school / group badges shown beside the title (files live in /public; a missing file hides itself). */
 const HEADER_BADGES: { file: string; title: string }[] = [
@@ -181,6 +183,50 @@ export const App: React.FC = () => {
     if (i > 0) requestGear(GEAR_ORDER[i - 1]);
   }, [requestGear]);
 
+  // ---- Launch control: automatic 1st -> 6th redline pull ------------------------------------------------------
+  // `expected` is the gear the sequence last selected; any other gear (manual shift, reset) cancels the pull.
+  const launchRef = useRef<{ expected: Gear; startedAt: number } | null>(null);
+
+  const endLaunch = useCallback(
+    (msg: string): boolean => {
+      if (!launchRef.current) return false;
+      launchRef.current = null;
+      showGearNotice(msg);
+      sayJarvis(msg);
+      return true;
+    },
+    [showGearNotice]
+  );
+
+  /** Runs every animation frame: shifts up at the redline window, finishes in 6th, cancels on manual gear change, pause or timeout. */
+  const launchStepRef = useRef<(now: number) => void>(() => undefined);
+  launchStepRef.current = (now: number) => {
+    const l = launchRef.current;
+    if (!l) return;
+    const age = now - l.startedAt;
+    if (gearRef.current !== l.expected || age > LAUNCH_TIMEOUT_MS || (age > 500 && !loopState.current.playing)) {
+      endLaunch(jarvisText('launchAbort'));
+      return;
+    }
+    const d = driveRef.current;
+    if (d.rpm < LAUNCH_SHIFT_RPM || d.shiftT > 0) return;
+    const i = GEAR_ORDER.indexOf(gearRef.current);
+    if (i < 1 || i >= GEAR_ORDER.length - 1) return;
+    requestGear(GEAR_ORDER[i + 1]);
+    l.expected = gearRef.current;
+    if (gearRef.current === 6) endLaunch(jarvisText('launchDone'));
+  };
+
+  const startLaunch = useCallback(() => {
+    const d = driveRef.current;
+    d.speedMps = 0; // launch from a standstill so first gear is always allowed
+    loopState.current.playing = true; // the next render confirms it; makes the shift below play the clutch / gear audio
+    setPlaying(true);
+    setRpm(RPM_MAX); // rev demand: the engine pulls towards 7000 rpm
+    requestGear(1);
+    launchRef.current = { expected: gearRef.current, startedAt: performance.now() };
+  }, [requestGear]);
+
   const handleResetAll = useCallback(() => {
     setParams(DEFAULT_ENGINE_PARAMS);
     setRpm(DEFAULT_RPM);
@@ -246,6 +292,35 @@ export const App: React.FC = () => {
         case 'rpm':
           setRpm(a.value);
           break;
+        case 'gear':
+          requestGear(a.gear);
+          if (gearRef.current !== a.gear) return jarvisText('gearBlocked');
+          break;
+        case 'heat':
+          handleChangeParams({ heatInputPct: a.value });
+          break;
+        case 'material':
+          handleChangeParams({ material: a.id });
+          break;
+        case 'launch':
+          if (a.on) {
+            startLaunch();
+            break;
+          }
+          if (!launchRef.current) return jarvisText('launchNone');
+          launchRef.current = null; // the spoken reply (abort confirmation) comes from the command itself
+          showGearNotice(jarvisText('launchAbort'));
+          break;
+        case 'status': {
+          const cycle = getCycleSummary(params);
+          return buildStatusReport({
+            rpm: engineRpm,
+            gear,
+            wallTempK: cycle.wall.wallTempK,
+            efficiencyPct: cycle.etaIndicated * 100,
+            overLimit: cycle.wall.status === 'overheat',
+          });
+        }
         case 'theme':
           setTheme(a.theme);
           break;
@@ -269,7 +344,7 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [applyPreset, explodeAmount, isMobile, setTheme, shiftDown, shiftUp, startTour]
+    [applyPreset, showGearNotice, engineRpm, explodeAmount, gear, handleChangeParams, isMobile, params, requestGear, setTheme, shiftDown, shiftUp, startLaunch, startTour]
   );
   const voice = useJarvisVoice(runVoiceCommand, { arOn: handControl, rpm, view: viewMode });
 
@@ -318,6 +393,7 @@ export const App: React.FC = () => {
         angle = (angle + d.rpm * 6 * s.animationFactor * s.timeScale * dt) % 720;
         setCrankAngle(angle);
       }
+      launchStepRef.current(now);
       if (now - lastPublish > 80) {
         lastPublish = now;
         publishDrive();

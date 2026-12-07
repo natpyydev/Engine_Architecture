@@ -1,17 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, X } from 'lucide-react';
 import {
+  JARVIS_LANGS,
+  JARVIS_LANG_ORDER,
   JarvisCommand,
   JarvisContext,
+  JarvisLang,
   JarvisListener,
   JarvisSuggestions,
   VoiceMode,
   VoiceModelStatus,
   buildSuggestions,
+  getJarvisLang,
   isJarvisSpeaking,
   isVoiceCommandSupported,
+  languageConfirmation,
   parseJarvisCommand,
   sayJarvis,
+  setJarvisLang,
   subscribeVoiceModel,
 } from '../voice/jarvisCommands';
 import { JarvisCoreOrb, OrbState } from './JarvisCoreOrb';
@@ -46,6 +52,9 @@ export interface JarvisVoice {
   suggestions: JarvisSuggestions | null;
   /** Fading out (the last 300 ms before it disappears) */
   fading: boolean;
+  /** Language of recognition, replies and speech */
+  lang: JarvisLang;
+  setLang: (lang: JarvisLang) => void;
   toggle: () => void;
   /** Live mic level + interim words without re-rendering the app (60 updates a second would be too heavy) */
   subscribeLive: (cb: (live: JarvisLive) => void) => () => void;
@@ -67,6 +76,7 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
   const [event, setEvent] = useState<HudEvent | null>(null);
   const [suggestions, setSuggestions] = useState<JarvisSuggestions | null>(null);
   const [fading, setFading] = useState(false);
+  const [lang, setLangState] = useState<JarvisLang>(getJarvisLang);
   const executeRef = useRef(execute);
   executeRef.current = execute;
   const contextRef = useRef(context);
@@ -101,8 +111,25 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
     setSuggestions(null);
   }, []);
 
+  /** Switches recognition + speech + reply language; `reply` (already in the new language) is spoken and shown. */
+  const changeLang = useCallback(
+    (next: JarvisLang, reply: string, heard: string) => {
+      setJarvisLang(next); // before sayJarvis, so the reply is spoken with the new language's voice
+      setLangState(next);
+      listenerRef.current?.setLang(JARVIS_LANGS[next].code);
+      sayJarvis(reply);
+      show({ heard, reply }, HUD_MS);
+    },
+    [show]
+  );
+
   const runCommand = useCallback(
     (heard: string, cmd: JarvisCommand) => {
+      if (cmd.action.kind === 'lang') {
+        setSuggestions(null);
+        changeLang(cmd.action.lang, cmd.reply, heard);
+        return;
+      }
       if (cmd.action.kind === 'suggest') {
         const s = buildSuggestions(contextRef.current);
         sayJarvis(s.spoken);
@@ -113,16 +140,17 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
         return;
       }
       setSuggestions(null);
-      const reply = executeRef.current(cmd) ?? cmd.reply;
+      const reply = executeRef.current(cmd) || cmd.reply;
       sayJarvis(reply);
       show({ heard, reply }, HUD_MS);
     },
-    [show]
+    [show, changeLang]
   );
 
   const getListener = useCallback((): JarvisListener => {
     if (!listenerRef.current) {
-      listenerRef.current = new JarvisListener({
+      listenerRef.current = new JarvisListener(
+        {
         onListening: setListening,
         onMode: setMode,
         onInterimTranscript: (text) => pushLive({ text }),
@@ -142,7 +170,9 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
           }
           show({ heard: alternatives[0], reply: null }, HUD_MS);
         },
-      });
+        },
+        JARVIS_LANGS[getJarvisLang()].code
+      );
     }
     return listenerRef.current;
   }, [show, runCommand, pushLive]);
@@ -166,6 +196,8 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
     [runCommand]
   );
 
+  const setLang = useCallback((next: JarvisLang) => changeLang(next, languageConfirmation(next), JARVIS_LANGS[next].native), [changeLang]);
+
   useEffect(() => subscribeVoiceModel(setModel), []);
 
   useEffect(
@@ -177,7 +209,7 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
     []
   );
 
-  return { supported, active, listening, mode, model, event, suggestions, fading, toggle, subscribeLive, dismissSuggestions, say };
+  return { supported, active, listening, mode, model, event, suggestions, fading, lang, setLang, toggle, subscribeLive, dismissSuggestions, say };
 }
 
 /** Thin live mic-level bar; updates its own DOM node so the app never re-renders for it. */
@@ -245,6 +277,26 @@ export const JarvisMicButton: React.FC<{ voice: JarvisVoice }> = ({ voice }) => 
   );
 };
 
+/** Compact language pill: English / Filipino / Japanese / Spanish. Also switchable by voice ("speak tagalog"). */
+const LanguagePill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => (
+  <div role="group" aria-label="Voice language" className="pointer-events-auto inline-flex items-center p-0.5 rounded-full border border-accent/30 bg-raised/80">
+    {JARVIS_LANG_ORDER.map((l) => (
+      <button
+        key={l}
+        type="button"
+        onClick={() => voice.setLang(l)}
+        aria-pressed={voice.lang === l}
+        title={`${JARVIS_LANGS[l].native} (${JARVIS_LANGS[l].code})`}
+        className={`min-w-[2rem] px-1.5 h-5 rounded-full text-[10px] font-bold font-mono tracking-wider transition-colors ${
+          voice.lang === l ? 'bg-accent text-app' : 'text-fg-soft hover:text-fg'
+        }`}
+      >
+        {JARVIS_LANGS[l].short}
+      </button>
+    ))}
+  </div>
+);
+
 /** Translucent HUD capsule under the orb: status, live words, the last command and J.A.R.V.I.S.'s reply. */
 const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ voice, speaking }) => {
   const { mode, listening, event: e } = voice;
@@ -275,7 +327,7 @@ const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ vo
     if (speaking) text = 'Speaking...';
     else if (mode === 'fast') text = listening ? 'Listening (Fast Online)...' : 'Starting voice...';
     else if (phase === 'downloading') text = `Downloading voice model... ${Math.round(progress * 100)}%`;
-    else if (phase === 'ready') text = listening ? 'Listening (Offline)...' : 'Opening microphone...';
+    else if (phase === 'ready') text = listening ? (voice.lang === 'en' ? 'Listening (Offline)...' : 'Listening (Offline, English only)...') : 'Opening microphone...';
     else text = 'Loading offline voice model...';
     body = <span className="uppercase tracking-widest font-mono text-[11px] text-fg-soft">{text}</span>;
   }
@@ -287,7 +339,10 @@ const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ vo
         e?.error ? 'border-bad/60' : 'border-accent/40'
       } ${e && voice.fading ? 'opacity-0' : 'opacity-100'}`}
     >
-      <div className="hud-tag">J.A.R.V.I.S // VOICE{voice.active ? (mode === 'fast' ? ' · FAST ONLINE' : ' · OFFLINE') : ''}</div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="hud-tag">J.A.R.V.I.S // VOICE{voice.active ? (mode === 'fast' ? ' · FAST ONLINE' : ' · OFFLINE') : ''}</div>
+        {voice.active && <LanguagePill voice={voice} />}
+      </div>
       <div className="truncate">{body}</div>
       {voice.active && <LevelBar voice={voice} className="w-full" />}
     </div>

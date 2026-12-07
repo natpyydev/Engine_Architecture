@@ -1,5 +1,8 @@
 import type { WhisperRequest, WhisperResponse } from '../workers/whisperWorker';
 import { JARVIS_PITCH, JARVIS_RATE, isSpeechSupported, resolveJarvisVoice } from '../engine/speech';
+import type { Gear } from '../engine/drivetrain';
+import { CylinderMaterialId, ENGINE_PARAM_LIMITS } from '../engine/engineParams';
+import { CYLINDER_MATERIALS } from '../engine/cylinderMaterials';
 
 /* ---------------------------------------------------------------------------------------------
  * J.A.R.V.I.S.-style voice commands, hybrid:
@@ -13,7 +16,14 @@ export type JarvisAction =
   | { kind: 'ar'; on: boolean }
   | { kind: 'view'; view: 'exploded' | 'normal' | 'cutaway' }
   | { kind: 'shift'; dir: 1 | -1 }
+  | { kind: 'gear'; gear: Gear }
   | { kind: 'rpm'; value: number }
+  | { kind: 'heat'; value: number }
+  | { kind: 'material'; id: CylinderMaterialId }
+  | { kind: 'launch'; on: boolean }
+  | { kind: 'status' }
+  | { kind: 'talk'; topic: 'hello' | 'morning' | 'afternoon' | 'evening' | 'thanks' | 'who' }
+  | { kind: 'lang'; lang: JarvisLang }
   | { kind: 'theme'; theme: 'dark' | 'light' | 'red' | 'moss' | 'ultra' | 'christmas' }
   | { kind: 'preset'; id: 'cold-idle' | 'peak-efficiency' | 'thermal-overheat' | 'high-conduction' }
   | { kind: 'play'; on: boolean }
@@ -24,7 +34,7 @@ export type JarvisAction =
 
 export interface JarvisCommand {
   action: JarvisAction;
-  /** Short line J.A.R.V.I.S. says back */
+  /** Short line J.A.R.V.I.S. says back (in the active language) */
   reply: string;
 }
 
@@ -33,6 +43,272 @@ export const RPM_MAX = 7000;
 export const IDLE_COMMAND_RPM = 900;
 export const REV_COMMAND_RPM = 6500;
 export const EXPLODE_COMMAND_AMOUNT = 0.75;
+/** Launch control: the pull shifts up each time the engine climbs to this rpm. */
+export const LAUNCH_SHIFT_RPM = 6750;
+export const FULL_HEAT_PCT = 150;
+export const LOW_HEAT_PCT = 30;
+
+/* ------------------------------------------------------------------ languages */
+
+export type JarvisLang = 'en' | 'fil' | 'ja' | 'es';
+
+export const JARVIS_LANGS: Record<JarvisLang, { code: string; short: string; native: string }> = {
+  en: { code: 'en-US', short: 'EN', native: 'English' },
+  fil: { code: 'fil-PH', short: 'FIL', native: 'Filipino' },
+  ja: { code: 'ja-JP', short: 'JA', native: '日本語' },
+  es: { code: 'es-ES', short: 'ES', native: 'Español' },
+};
+export const JARVIS_LANG_ORDER: JarvisLang[] = ['en', 'fil', 'ja', 'es'];
+
+const LANG_STORAGE_KEY = 'jarvis-voice-lang';
+
+function loadLang(): JarvisLang {
+  try {
+    const v = window.localStorage.getItem(LANG_STORAGE_KEY);
+    return v && v in JARVIS_LANGS ? (v as JarvisLang) : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+let currentLang: JarvisLang = loadLang();
+
+export function getJarvisLang(): JarvisLang {
+  return currentLang;
+}
+
+/** Sets the language used for replies, speech and (via the listener) recognition. Only called when a command runs, never while parsing. */
+export function setJarvisLang(lang: JarvisLang): void {
+  currentLang = lang;
+  try {
+    window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+  } catch {
+    /* storage blocked: the choice just will not persist */
+  }
+}
+
+type TextKey =
+  | 'hello' | 'morning' | 'afternoon' | 'evening' | 'thanks' | 'who' | 'statusOk' | 'statusWarn'
+  | 'gear' | 'neutral' | 'gearBlocked' | 'heat' | 'material' | 'launch' | 'launchDone' | 'launchAbort' | 'launchNone'
+  | 'lang' | 'rpm' | 'up' | 'down' | 'idle' | 'rev' | 'pause' | 'play' | 'arOn' | 'arOff' | 'explode' | 'assemble'
+  | 'cutaway' | 'theme' | 'preset' | 'overheat' | 'tour' | 'help' | 'uiShow' | 'uiHide' | 'slow' | 'real';
+
+const TEXT: Record<JarvisLang, Record<TextKey, string>> = {
+  en: {
+    hello: 'Good day. Physics Engine Lab systems are online and ready.',
+    morning: 'Good morning. All Physics Engine Lab systems are online and ready.',
+    afternoon: 'Good afternoon. Physics Engine Lab is online and ready.',
+    evening: 'Good evening. Physics Engine Lab is online and at your service.',
+    thanks: "You're most welcome, Sir. Always a pleasure.",
+    who: 'I am J.A.R.V.I.S., the voice of the Physics Engine Lab, built by Group 6 of MNHS Main STEM.',
+    statusOk: 'All systems nominal. Currently in {g} at {rpm} RPM, wall temperature {temp} Kelvin, thermal efficiency {eff} percent.',
+    statusWarn: 'Caution, the wall is past its material limit. Currently in {g} at {rpm} RPM, wall {temp} Kelvin, efficiency {eff} percent.',
+    gear: 'Gear {n} engaged.',
+    neutral: 'Shifting to neutral.',
+    gearBlocked: 'Shift refused. The engine would over-rev.',
+    heat: 'Heat input set to {n} percent.',
+    material: '{name} selected. Thermal conductivity {k} watts per metre kelvin, maximum {t} Kelvin.',
+    launch: 'Engaging launch sequence. Running first through sixth gear pull.',
+    launchDone: 'Sixth gear engaged. Pull complete.',
+    launchAbort: 'Launch sequence aborted.',
+    launchNone: 'No launch sequence is running.',
+    lang: 'Switching to English.',
+    rpm: 'Setting the engine to {n} rpm, Sir.',
+    up: 'Shifting up.',
+    down: 'Shifting down.',
+    idle: 'Returning to idle.',
+    rev: 'Full throttle. Brace yourself, Sir.',
+    pause: 'Simulation paused.',
+    play: 'Simulation running.',
+    arOn: 'Mask engaged, Sir. Hand tracking online.',
+    arOff: 'Standing by.',
+    explode: 'Separating components, Sir.',
+    assemble: 'Reassembling the engine.',
+    cutaway: 'Engaging cutaway inspection view.',
+    theme: '{name} engaged.',
+    preset: '{name} profile loaded.',
+    overheat: 'Warning: pushing cylinder walls past thermal limits.',
+    tour: 'Starting the guided tour, Sir.',
+    help: 'At your service, Sir.',
+    uiShow: 'Interface restored.',
+    uiHide: 'Presentation mode, Sir.',
+    slow: 'Slow motion, Sir.',
+    real: 'Back to real time.',
+  },
+  fil: {
+    hello: 'Magandang araw. Online at handa na ang mga sistema ng Physics Engine Lab.',
+    morning: 'Magandang umaga. Handa na ang lahat ng sistema ng Physics Engine Lab.',
+    afternoon: 'Magandang hapon. Online at handa na ang Physics Engine Lab.',
+    evening: 'Magandang gabi. Online ang Physics Engine Lab at nakahanda sa inyo.',
+    thanks: 'Walang anuman, Sir. Lagi akong handang tumulong.',
+    who: 'Ako si J.A.R.V.I.S., ang boses ng Physics Engine Lab, gawa ng Group 6 ng MNHS Main STEM.',
+    statusOk: 'Maayos ang lahat ng sistema. Kasalukuyang nasa {g}, {rpm} RPM, temperatura ng dingding {temp} Kelvin, thermal efficiency {eff} porsyento.',
+    statusWarn: 'Babala, lampas na sa limitasyon ng materyal ang dingding. Nasa {g}, {rpm} RPM, {temp} Kelvin, efficiency {eff} porsyento.',
+    gear: 'Kambyo {n} na.',
+    neutral: 'Inililipat sa neutral.',
+    gearBlocked: 'Hindi pwede ang pagkambyo. Sobra ang ikot ng makina.',
+    heat: 'Ang heat input ay {n} porsyento na.',
+    material: 'Napili ang {name}. Thermal conductivity {k} watts bawat metro kelvin, pinakamataas na {t} Kelvin.',
+    launch: 'Sinisimulan ang launch sequence. Una hanggang ikaanim na kambyo.',
+    launchDone: 'Nasa ikaanim na kambyo na. Tapos na ang pull.',
+    launchAbort: 'Itinigil ang launch sequence.',
+    launchNone: 'Walang tumatakbong launch sequence.',
+    lang: 'Tagalog na ang gagamitin ko, Sir.',
+    rpm: 'Inilalagay ang makina sa {n} rpm, Sir.',
+    up: 'Taas kambyo.',
+    down: 'Baba kambyo.',
+    idle: 'Bumabalik sa idle.',
+    rev: 'Buong bilis. Humawak kayo, Sir.',
+    pause: 'Naka-pause ang simulation.',
+    play: 'Tumatakbo ang simulation.',
+    arOn: 'Bukas na ang kamera, Sir. Online ang hand tracking.',
+    arOff: 'Naka-standby.',
+    explode: 'Pinaghihiwalay ang mga piyesa, Sir.',
+    assemble: 'Binubuo muli ang makina.',
+    cutaway: 'Binubuksan ang cutaway view.',
+    theme: 'Aktibo na ang {name}.',
+    preset: 'Naka-load na ang {name}.',
+    overheat: 'Babala: lalampas na sa thermal limit ang mga dingding ng silindro.',
+    tour: 'Sinisimulan ang guided tour, Sir.',
+    help: 'Nakahanda po, Sir.',
+    uiShow: 'Ibinalik ang interface.',
+    uiHide: 'Presentation mode, Sir.',
+    slow: 'Slow motion, Sir.',
+    real: 'Balik sa real time.',
+  },
+  ja: {
+    hello: 'こんにちは。フィジックス・エンジン・ラボの全システムが稼働中です。',
+    morning: 'おはようございます。全システム、準備完了です。',
+    afternoon: 'こんにちは。フィジックス・エンジン・ラボは準備完了です。',
+    evening: 'こんばんは。フィジックス・エンジン・ラボは待機中です。',
+    thanks: 'どういたしまして。いつでもお任せください。',
+    who: '私はJ.A.R.V.I.S.です。MNHSメインSTEMのグループ6が開発した、フィジックス・エンジン・ラボの音声アシスタントです。',
+    statusOk: '全システム正常です。現在{g}、{rpm}回転、壁面温度{temp}ケルビン、熱効率{eff}パーセントです。',
+    statusWarn: '警告、壁面温度が材料の限界を超えています。現在{g}、{rpm}回転、{temp}ケルビン、効率{eff}パーセントです。',
+    gear: '{n}速に入りました。',
+    neutral: 'ニュートラルにします。',
+    gearBlocked: 'シフトを拒否しました。オーバーレブになります。',
+    heat: '熱入力を{n}パーセントに設定しました。',
+    material: '{name}を選択しました。熱伝導率は{k}ワット毎メートルケルビン、最高温度は{t}ケルビンです。',
+    launch: 'ローンチシーケンスを開始します。1速から6速まで全開加速です。',
+    launchDone: '6速に入りました。加速完了です。',
+    launchAbort: 'ローンチシーケンスを中止しました。',
+    launchNone: '実行中のローンチはありません。',
+    lang: '日本語に切り替えました。',
+    rpm: 'エンジンを{n}回転に設定します。',
+    up: 'シフトアップします。',
+    down: 'シフトダウンします。',
+    idle: 'アイドリングに戻します。',
+    rev: '全開です。ご注意ください。',
+    pause: 'シミュレーションを一時停止しました。',
+    play: 'シミュレーションを再開しました。',
+    arOn: 'カメラを起動しました。ハンドトラッキング、オンラインです。',
+    arOff: '待機中です。',
+    explode: '部品を分解します。',
+    assemble: 'エンジンを組み立て直します。',
+    cutaway: '断面ビューに切り替えます。',
+    theme: '{name}に切り替えました。',
+    preset: '{name}を読み込みました。',
+    overheat: '警告：シリンダー壁が熱の限界を超えます。',
+    tour: 'ガイドツアーを開始します。',
+    help: 'お任せください。',
+    uiShow: 'インターフェースを戻しました。',
+    uiHide: 'プレゼンテーションモードです。',
+    slow: 'スローモーションです。',
+    real: '通常速度に戻します。',
+  },
+  es: {
+    hello: 'Buen día. Los sistemas del Physics Engine Lab están en línea y listos.',
+    morning: 'Buenos días. Todos los sistemas del Physics Engine Lab están listos.',
+    afternoon: 'Buenas tardes. El Physics Engine Lab está en línea y listo.',
+    evening: 'Buenas noches. El Physics Engine Lab está en línea a su servicio.',
+    thanks: 'De nada, señor. Siempre es un placer.',
+    who: 'Soy J.A.R.V.I.S., la voz del Physics Engine Lab, creado por el Grupo 6 de MNHS Main STEM.',
+    statusOk: 'Todos los sistemas en orden. Actualmente en {g} a {rpm} RPM, temperatura de pared {temp} Kelvin, eficiencia térmica {eff} por ciento.',
+    statusWarn: 'Precaución, la pared superó el límite del material. En {g} a {rpm} RPM, pared a {temp} Kelvin, eficiencia {eff} por ciento.',
+    gear: 'Marcha {n} engranada.',
+    neutral: 'Cambiando a punto muerto.',
+    gearBlocked: 'Cambio rechazado. El motor se sobrerrevolucionaría.',
+    heat: 'Aporte de calor fijado en {n} por ciento.',
+    material: '{name} seleccionado. Conductividad térmica {k} vatios por metro kelvin, máximo {t} Kelvin.',
+    launch: 'Iniciando secuencia de lanzamiento. De primera a sexta marcha.',
+    launchDone: 'Sexta marcha engranada. Aceleración completa.',
+    launchAbort: 'Secuencia de lanzamiento cancelada.',
+    launchNone: 'No hay ninguna secuencia de lanzamiento en curso.',
+    lang: 'Cambiando a español.',
+    rpm: 'Ajustando el motor a {n} rpm, señor.',
+    up: 'Subiendo marcha.',
+    down: 'Bajando marcha.',
+    idle: 'Volviendo al ralentí.',
+    rev: 'Acelerador a fondo. Sujétese, señor.',
+    pause: 'Simulación en pausa.',
+    play: 'Simulación en marcha.',
+    arOn: 'Cámara activada, señor. Seguimiento de manos en línea.',
+    arOff: 'En espera.',
+    explode: 'Separando componentes, señor.',
+    assemble: 'Reensamblando el motor.',
+    cutaway: 'Activando la vista en corte.',
+    theme: '{name} activado.',
+    preset: 'Perfil {name} cargado.',
+    overheat: 'Advertencia: las paredes del cilindro superarán los límites térmicos.',
+    tour: 'Iniciando la visita guiada, señor.',
+    help: 'A su servicio, señor.',
+    uiShow: 'Interfaz restaurada.',
+    uiHide: 'Modo presentación, señor.',
+    slow: 'Cámara lenta, señor.',
+    real: 'De vuelta a tiempo real.',
+  },
+};
+
+const MAT_NAME: Record<JarvisLang, Record<CylinderMaterialId, string>> = {
+  en: { aluminum_alloy: 'Aluminum alloy', cast_iron: 'Cast iron', forged_steel: 'Forged steel', titanium: 'Titanium' },
+  fil: { aluminum_alloy: 'Aluminum alloy', cast_iron: 'Cast iron', forged_steel: 'Forged steel', titanium: 'Titanium' },
+  ja: { aluminum_alloy: 'アルミ合金', cast_iron: '鋳鉄', forged_steel: '鍛造鋼', titanium: 'チタン' },
+  es: { aluminum_alloy: 'Aleación de aluminio', cast_iron: 'Hierro fundido', forged_steel: 'Acero forjado', titanium: 'Titanio' },
+};
+
+const GEAR_LABEL: Record<JarvisLang, (g: Gear) => string> = {
+  en: (g) => (g === 'N' ? 'neutral' : `gear ${g}`),
+  fil: (g) => (g === 'N' ? 'neutral' : `kambyo ${g}`),
+  ja: (g) => (g === 'N' ? 'ニュートラル' : `${g}速`),
+  es: (g) => (g === 'N' ? 'punto muerto' : `marcha ${g}`),
+};
+
+type Vars = Record<string, string | number>;
+
+function fmtIn(lang: JarvisLang, key: TextKey, vars?: Vars): string {
+  return TEXT[lang][key].replace(/\{(\w+)\}/g, (_, k: string) => String(vars?.[k] ?? ''));
+}
+
+/** A localized J.A.R.V.I.S. phrase in the active language. */
+export function jarvisText(key: TextKey, vars?: Vars): string {
+  return fmtIn(currentLang, key, vars);
+}
+
+/** The confirmation said right after the language changes, in that language. */
+export function languageConfirmation(lang: JarvisLang): string {
+  return fmtIn(lang, 'lang');
+}
+
+export interface StatusSnapshot {
+  rpm: number;
+  gear: Gear;
+  wallTempK: number;
+  efficiencyPct: number;
+  /** Wall temperature above the material's service limit */
+  overLimit: boolean;
+}
+
+/** Live spoken telemetry ("All systems nominal. Currently in gear 3 at 3,200 RPM, ...") in the active language. */
+export function buildStatusReport(s: StatusSnapshot): string {
+  const locale = JARVIS_LANGS[currentLang].code;
+  return jarvisText(s.overLimit ? 'statusWarn' : 'statusOk', {
+    g: GEAR_LABEL[currentLang](s.gear),
+    rpm: Math.round(s.rpm).toLocaleString(locale),
+    temp: Math.round(s.wallTempK),
+    eff: s.efficiencyPct.toFixed(1),
+  });
+}
 
 /* ------------------------------------------------------------------ parsing */
 
@@ -62,36 +338,95 @@ export function parseSpokenNumber(text: string): number | null {
   return seen ? total + cur : null;
 }
 
-/** Lower-case, no punctuation, no "hey jarvis" prefix. */
+/** Lower-case, accents removed, full-width forms folded, no punctuation, no "hey jarvis" prefix. Keeps letters of every language. */
 function normalize(text: string): string {
   return text
     .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFKC')
     .replace(/(\d),(?=\d{3})/g, '$1')
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/^(?:hey |okay |ok )?jarvis\b\s*/, '')
+    .replace(/^(?:(?:hey|okay|ok|oye) )?(?:jarvis\b|ジャービス|ジャーヴィス)\s*/, '')
     .replace(/\s*\bplease$/, '')
     .trim();
 }
 
 type Rule = [RegExp, (m: RegExpMatchArray) => JarvisCommand | null];
 
-const theme = (t: Extract<JarvisAction, { kind: 'theme' }>['theme'], reply: string): JarvisCommand => ({ action: { kind: 'theme', theme: t }, reply });
-const preset = (id: Extract<JarvisAction, { kind: 'preset' }>['id'], reply: string): JarvisCommand => ({ action: { kind: 'preset', id }, reply });
+const t = (key: TextKey, vars?: Vars): string => jarvisText(key, vars);
+const theme = (th: Extract<JarvisAction, { kind: 'theme' }>['theme'], name: string): JarvisCommand => ({ action: { kind: 'theme', theme: th }, reply: t('theme', { name }) });
+const preset = (id: Extract<JarvisAction, { kind: 'preset' }>['id'], name: string): JarvisCommand => ({ action: { kind: 'preset', id }, reply: t('preset', { name }) });
+const talk = (topic: Extract<JarvisAction, { kind: 'talk' }>['topic']): JarvisCommand => ({ action: { kind: 'talk', topic }, reply: t(topic) });
+const heat = (value: number): JarvisCommand => ({ action: { kind: 'heat', value }, reply: t('heat', { n: value }) });
+const launch = (on: boolean): JarvisCommand => ({ action: { kind: 'launch', on }, reply: t(on ? 'launch' : 'launchAbort') });
+const lang = (l: JarvisLang): JarvisCommand => ({ action: { kind: 'lang', lang: l }, reply: fmtIn(l, 'lang') });
+const material = (id: CylinderMaterialId): JarvisCommand => {
+  const spec = CYLINDER_MATERIALS[id];
+  return { action: { kind: 'material', id }, reply: t('material', { name: MAT_NAME[currentLang][id], k: spec.conductivityWmK, t: spec.maxServiceTempK }) };
+};
+const gearCmd = (g: Gear): JarvisCommand => ({ action: { kind: 'gear', gear: g }, reply: g === 'N' ? t('neutral') : t('gear', { n: g }) });
 
-/** Order matters: the first rule that matches wins (so "mask off" is tested before "mask on", presets before "idle"). */
+const GEAR_WORDS: Record<string, Gear> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6,
+  '1st': 1, '2nd': 2, '3rd': 3, '4th': 4, '5th': 5, '6th': 6,
+  uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6,
+  primera: 1, segunda: 2, tercera: 3, cuarta: 4, quinta: 5, sexta: 6,
+  dalawa: 2, tatlo: 3, apat: 4, lima: 5, anim: 6,
+  unang: 1, ikalawang: 2, pangalawang: 2, ikatlong: 3, pangatlong: 3, 'ikaapat na': 4, ikalimang: 5, 'ikaanim na': 6,
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6,
+};
+const toGear = (w: string | undefined): Gear | null => {
+  if (!w) return null;
+  if (/^[1-6]$/.test(w)) return Number(w) as Gear;
+  return GEAR_WORDS[w] ?? null;
+};
+
+const NUM = 'one|two|three|four|five|six|[1-6]';
+const ORD = 'first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th';
+const stripPercent = (s: string): string => s.replace(/\s*(?:percent|por ciento|porsyento|porsiyento|パーセント)$/, '').trim();
+
+/** Order matters: the first rule that matches wins (so "mask off" is tested before "mask on", presets before "idle"). Aliases for every language live side by side. */
 const RULES: Rule[] = [
-  [/\b(?:what can you do|what can i say|what do you do|suggestions?|help)\b/, () => ({ action: { kind: 'suggest' }, reply: 'At your service, Sir.' })],
-  [/\b(?:guided tour|start (?:the )?tour|defense tour|walk ?through)\b/, () => ({ action: { kind: 'tour' }, reply: 'Starting the guided tour, Sir.' })],
+  [/\b(?:what can you do|what can i say|what do you do|suggestions?|help|ayuda|tulong)\b|ヘルプ/, () => ({ action: { kind: 'suggest' }, reply: t('help') })],
 
-  [/\b(?:mask off|disengage (?:ar|mask)|hands? control off|camera off|hand tracking off)\b/, () => ({ action: { kind: 'ar', on: false }, reply: 'Standing by.' })],
-  [/\b(?:mask on|engage (?:ar|mask)|hands? control on|camera on|hand tracking on)\b/, () => ({ action: { kind: 'ar', on: true }, reply: 'Mask engaged, Sir. Hand tracking online.' })],
+  // Small talk
+  [/\b(?:how are you|how s it going|how you doing|status(?: report)?|system (?:report|status)|diagnostics?|kumusta ka|kamusta ka|ulat ng sistema|como estas|que tal|estado(?: del sistema)?|informe del sistema|reporte del sistema)\b|調子|状況|ステータス|システムレポート|元気/, () => ({ action: { kind: 'status' }, reply: '' })],
+  [/^(?:good morning|magandang umaga|buenos dias|おはよう(?:ございます)?)(?: ?(?:jarvis|ジャービス|there))?$/, () => talk('morning')],
+  [/^(?:good afternoon|magandang hapon|buenas tardes)(?: ?(?:jarvis|ジャービス|there))?$/, () => talk('afternoon')],
+  [/^(?:good evening|magandang gabi|buenas noches|こんばんは)(?: ?(?:jarvis|ジャービス|there))?$/, () => talk('evening')],
+  [/^(?:hello|hi|hey|yo|howdy|greetings|good day|kumusta|kamusta|hola|こんにちは|ハロー)(?: ?(?:jarvis|ジャービス|there))?$/, () => talk('hello')],
+  [/\b(?:thank you|thanks|thank u|salamat|maraming salamat|gracias|muchas gracias)\b|ありがとう/, () => talk('thanks')],
+  [/\b(?:who (?:made|built|created|programmed|designed) you|who are you|what are you|your name|sino ka|sino (?:ang )?(?:gumawa|lumikha)|quien eres|quien te (?:creo|hizo|construyo))\b|誰が作|あなたは誰|あなたは何者/, () => talk('who')],
 
-  [/\b(?:thermal )?over ?heat\b/, () => preset('thermal-overheat', 'Warning: pushing cylinder walls past thermal limits.')],
-  [/\bpeak efficiency\b/, () => preset('peak-efficiency', 'Peak efficiency profile loaded, Sir.')],
-  [/\bcold idle\b/, () => preset('cold-idle', 'Cold idle. All systems nominal.')],
-  [/\bhigh conduction\b/, () => preset('high-conduction', 'High-conduction materials loaded.')],
+  // Language
+  [
+    /\b(?:speak|talk|switch to|change language to|use|language|habla|hablar|magsalita ng|mag)\s*(?:in |en )?(english|tagalog|filipino|japanese|spanish|espanol|ingles|ingles)\b|日本語|英語|スペイン語|タガログ語|フィリピン語/,
+    (m) => {
+      const w = m[0];
+      if (/tagalog|filipino|タガログ|フィリピン/.test(w)) return lang('fil');
+      if (/japanese|日本語/.test(w)) return lang('ja');
+      if (/spanish|espanol|スペイン/.test(w)) return lang('es');
+      return lang('en');
+    },
+  ],
+
+  // Launch control (abort is tested first: "abort launch sequence" contains "launch sequence")
+  [/\b(?:abort|cancel)(?: (?:the )?(?:launch|run|sequence|pull))?\b|^stop$|\b(?:stop|end) (?:the )?(?:launch|run|pull)\b|\bcancelar lanzamiento\b|\babortar\b|\bkanselahin\b|\bihinto(?: ang)? launch\b|中止|キャンセル/, () => launch(false)],
+  [/\b(?:launch control|launch sequence|drag run|drag race|gear pull|redline pull|shift (?:1|one) to (?:6|six)|first to sixth|control de lanzamiento|carrera de arrastre|simulan ang launch)\b|ローンチコントロール|ドラッグラン|ギアプル/, () => launch(true)],
+
+  [/\b(?:guided tour|start (?:the )?tour|defense tour|walk ?through|visita guiada)\b|ガイドツアー/, () => ({ action: { kind: 'tour' }, reply: t('tour') })],
+
+  [/\b(?:mask off|disengage (?:ar|mask)|hands? control off|camera off|hand tracking off|(?:isara|patayin)(?: ang)? (?:kamera|camera)|(?:apaga|cierra|desactiva)(?: la)? camara)\b|カメラ(?:を)?(?:オフ|閉|消)/, () => ({ action: { kind: 'ar', on: false }, reply: t('arOff') })],
+  [/\b(?:mask on|engage (?:ar|mask)|hands? control on|camera on|hand tracking on|buksan(?: ang)? (?:kamera|camera)|(?:activa|enciende|abre)(?: la)? camara)\b|カメラ(?:を)?(?:オン|開|つけ)/, () => ({ action: { kind: 'ar', on: true }, reply: t('arOn') })],
+
+  [/\b(?:(?:thermal )?over ?heat|sobra(?:ng)? init|sobrecalent\w*)\b|オーバーヒート|過熱/, () => ({ action: { kind: 'preset', id: 'thermal-overheat' }, reply: t('overheat') })],
+  [/\bpeak efficiency\b/, () => preset('peak-efficiency', 'Peak efficiency')],
+  [/\bcold idle\b/, () => preset('cold-idle', 'Cold idle')],
+  [/\bhigh conduction\b/, () => preset('high-conduction', 'High conduction')],
 
   [
     /\b(?:set|change|put)\s+(?:the\s+)?(?:engine\s+)?(?:rpm|revs?)(?:\s+(?:to|at))?\s+(.+)$|^rpm\s+(.+)$/,
@@ -99,43 +434,74 @@ const RULES: Rule[] = [
       const n = parseSpokenNumber((m[1] ?? m[2] ?? '').trim());
       if (n === null) return null;
       const value = Math.round(Math.min(RPM_MAX, Math.max(RPM_MIN, n)));
-      return { action: { kind: 'rpm', value }, reply: `Setting the engine to ${value} rpm, Sir.` };
+      return { action: { kind: 'rpm', value }, reply: t('rpm', { n: value }) };
     },
   ],
 
-  [/\bultra\b/, () => theme('ultra', 'Switching to Ultra thermal-reactive telemetry.')],
-  [/\bred room\b/, () => theme('red', 'Red Room protocol active.')],
-  [/\b(?:deep space|dark (?:theme|mode))\b/, () => theme('dark', 'Deep Space, Sir.')],
-  [/\bmoss(?: green)?\b/, () => theme('moss', 'Moss Green engaged.')],
-  [/\bchristmas\b/, () => theme('christmas', 'Festive mode, Sir.')],
-  [/\blight (?:theme|mode)\b/, () => theme('light', 'Light theme engaged.')],
+  // Throttle / heat input Q_in (20..150 %)
+  [/\b(?:full|max(?:imum)?) heat\b|\bbuong init\b|\bcalor maximo\b|フルヒート/, () => heat(FULL_HEAT_PCT)],
+  [/\b(?:low|min(?:imum)?) heat\b|\bmababang init\b|\bcalor bajo\b|ローヒート/, () => heat(LOW_HEAT_PCT)],
+  [
+    /\b(?:(?:set|change|put|ilagay|fija|pon)\s+)?(?:the\s+)?(?:heat(?: input)?|throttle|init|calor|acelerador|potencia)(?:\s+(?:to|at|a|sa))?\s+(.+)$|(?:ヒート|スロットル)(?:を)?(.+)$/,
+    (m) => {
+      const n = parseSpokenNumber(stripPercent((m[1] ?? m[2] ?? '').trim()));
+      if (n === null) return null;
+      const L = ENGINE_PARAM_LIMITS.heatInputPct;
+      return heat(Math.round(Math.min(L.max, Math.max(L.min, n))));
+    },
+  ],
 
-  [/\bexplode(?:d)?\b/, () => ({ action: { kind: 'view', view: 'exploded' }, reply: 'Separating components, Sir.' })],
-  [/\b(?:assemble|normal view)\b/, () => ({ action: { kind: 'view', view: 'normal' }, reply: 'Reassembling the engine.' })],
-  [/\bcut ?away\b/, () => ({ action: { kind: 'view', view: 'cutaway' }, reply: 'Engaging cutaway inspection view.' })],
+  // Cylinder materials
+  [/\b(?:titanium|titanio|titaniyum)\b|チタン/, () => material('titanium')],
+  [/\b(?:forged steel|steel|acero|bakal)\b|スチール|鋼/, () => material('forged_steel')],
+  [/\b(?:cast iron|hierro(?: fundido)?|iron)\b|鋳鉄/, () => material('cast_iron')],
+  [/\balumin(?:um|ium|io)(?: alloy)?\b|アルミ/, () => material('aluminum_alloy')],
 
-  [/\b(?:shift up|gear up|up ?shift)\b/, () => ({ action: { kind: 'shift', dir: 1 }, reply: 'Shifting up.' })],
-  [/\b(?:shift down|gear down|down ?shift)\b/, () => ({ action: { kind: 'shift', dir: -1 }, reply: 'Shifting down.' })],
+  [/\b(?:ultra)\b/, () => theme('ultra', 'Ultra thermal telemetry')],
+  [/\bred room\b/, () => theme('red', 'Red Room protocol')],
+  [/\b(?:deep space|dark (?:theme|mode))\b/, () => theme('dark', 'Deep Space')],
+  [/\bmoss(?: green)?\b/, () => theme('moss', 'Moss Green')],
+  [/\bchristmas\b/, () => theme('christmas', 'Festive mode')],
+  [/\blight (?:theme|mode)\b/, () => theme('light', 'Light theme')],
 
-  [/\bslow ?(?:motion|mo)\b/, () => ({ action: { kind: 'timeScale', value: 0.25 }, reply: 'Slow motion, Sir.' })],
-  [/\b(?:normal|full) speed\b|\breal ?time\b/, () => ({ action: { kind: 'timeScale', value: 1 }, reply: 'Back to real time.' })],
+  [/\bexplode(?:d)?\b/, () => ({ action: { kind: 'view', view: 'exploded' }, reply: t('explode') })],
+  [/\b(?:assemble|normal view)\b/, () => ({ action: { kind: 'view', view: 'normal' }, reply: t('assemble') })],
+  [/\bcut ?away\b/, () => ({ action: { kind: 'view', view: 'cutaway' }, reply: t('cutaway') })],
 
-  [/\b(?:show (?:the )?(?:ui|interface|panels)|exit presentation(?: mode)?|leave presentation(?: mode)?)\b/, () => ({ action: { kind: 'ui', hidden: false }, reply: 'Interface restored.' })],
-  [/\b(?:hide (?:the )?(?:ui|interface|panels)|presentation mode)\b/, () => ({ action: { kind: 'ui', hidden: true }, reply: 'Presentation mode, Sir.' })],
+  // Transmission: neutral, direct gear selection 1-6, then shift up / down
+  [/\b(?:neutral|punto muerto|walang kambyo)\b|ニュートラル/, () => gearCmd('N')],
+  [
+    new RegExp(
+      `\\b(?:(${ORD})\\s+gear|gear\\s+(${NUM})|(?:shift|go|change)\\s+(?:in)?to\\s+(?:gear\\s+)?(${NUM}|${ORD})|(primera|segunda|tercera|cuarta|quinta|sexta)\\s+(?:marcha|velocidad)|(?:marcha|velocidad)\\s+(uno|dos|tres|cuatro|cinco|seis|[1-6])|(unang|ikalawang|pangalawang|ikatlong|pangatlong|ikaapat na|ikalimang|ikaanim na)\\s+kambyo|kambyo\\s+(${NUM}|dalawa|tatlo|apat|lima|anim))\\b|([1-6])速|ギア\\s?([1-6])|([一二三四五六])速`
+    ),
+    (m) => {
+      const g = toGear(m.slice(1).find((x) => !!x));
+      return g === null ? null : gearCmd(g);
+    },
+  ],
+  [/\b(?:shift up|gear up|up ?shift|taas(?: ang)? kambyo|itaas(?: ang)? kambyo|sub(?:e|ir) (?:la )?marcha|cambio arriba)\b|シフトアップ|ギアアップ/, () => ({ action: { kind: 'shift', dir: 1 }, reply: t('up') })],
+  [/\b(?:shift down|gear down|down ?shift|baba(?: ang)? kambyo|ibaba(?: ang)? kambyo|baja(?:r)? (?:la )?marcha|cambio abajo)\b|シフトダウン|ギアダウン/, () => ({ action: { kind: 'shift', dir: -1 }, reply: t('down') })],
 
-  [/\b(?:rev|revs|full throttle|red ?line)\b/, () => ({ action: { kind: 'rpm', value: REV_COMMAND_RPM }, reply: 'Full throttle. Brace yourself, Sir.' })],
-  [/\bidle\b/, () => ({ action: { kind: 'rpm', value: IDLE_COMMAND_RPM }, reply: 'Returning to idle.' })],
+  [/\bslow ?(?:motion|mo)\b|camara lenta|スローモーション/, () => ({ action: { kind: 'timeScale', value: 0.25 }, reply: t('slow') })],
+  [/\b(?:normal|full) speed\b|\breal ?time\b|tiempo real|通常速度/, () => ({ action: { kind: 'timeScale', value: 1 }, reply: t('real') })],
 
-  [/\b(?:pause|freeze|stop (?:the )?simulation)\b/, () => ({ action: { kind: 'play', on: false }, reply: 'Simulation paused.' })],
-  [/\b(?:play|resume|unpause|start(?: (?:the )?simulation)?)\b/, () => ({ action: { kind: 'play', on: true }, reply: 'Simulation running.' })],
+  [/\b(?:show (?:the )?(?:ui|interface|panels)|exit presentation(?: mode)?|leave presentation(?: mode)?)\b/, () => ({ action: { kind: 'ui', hidden: false }, reply: t('uiShow') })],
+  [/\b(?:hide (?:the )?(?:ui|interface|panels)|presentation mode|modo presentacion)\b/, () => ({ action: { kind: 'ui', hidden: true }, reply: t('uiHide') })],
+
+  [/\b(?:rev|revs|full throttle|red ?line|a fondo)\b|全開/, () => ({ action: { kind: 'rpm', value: REV_COMMAND_RPM }, reply: t('rev') })],
+  [/\b(?:idle|ralenti)\b|アイドリング/, () => ({ action: { kind: 'rpm', value: IDLE_COMMAND_RPM }, reply: t('idle') })],
+
+  [/\b(?:pause|freeze|stop (?:the )?simulation|pausa)\b|一時停止|ポーズ/, () => ({ action: { kind: 'play', on: false }, reply: t('pause') })],
+  [/\b(?:play|resume|unpause|reanudar|ituloy|start(?: (?:the )?simulation)?)\b|再開/, () => ({ action: { kind: 'play', on: true }, reply: t('play') })],
 ];
 
-/** Turns what was heard ("Hey Jarvis, set RPM to 3,000") into a command, or null when nothing matches. Just "Jarvis" asks for suggestions. */
+/** Turns what was heard (\"Hey Jarvis, set RPM to 3,000\") into a command, or null when nothing matches. Just \"Jarvis\" asks for suggestions; \"Hey Jarvis\" is a greeting. */
 export function parseJarvisCommand(heard: string): JarvisCommand | null {
   const text = normalize(heard);
   if (!text) {
-    const bare = heard.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    return /^(?:hey |okay |ok )?jarvis$/.test(bare) ? { action: { kind: 'suggest' }, reply: 'At your service, Sir.' } : null;
+    const bare = heard.toLowerCase().replace(/[^\p{L}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (/^hey jarvis$/.test(bare)) return talk('hello');
+    return /^(?:(?:okay|ok) )?(?:jarvis|ジャービス|ジャーヴィス)$/.test(bare) ? { action: { kind: 'suggest' }, reply: t('help') } : null;
   }
   for (const [re, build] of RULES) {
     const m = text.match(re);
@@ -184,7 +550,7 @@ let lastSpoken = '';
 let lastSpokenAt = -1e9;
 
 function plain(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /** True while J.A.R.V.I.S. is talking (and a moment after), so the mic does not "hear" its own replies. */
@@ -200,7 +566,7 @@ function isJarvisEcho(heard: string): boolean {
   return h.length >= 6 && lastSpoken.includes(h);
 }
 
-/** Speaks a short confirmation right away (any pending utterance is cancelled first) in the brisk J.A.R.V.I.S. voice. */
+/** Speaks a short confirmation right away (any pending utterance is cancelled first) in the J.A.R.V.I.S. voice of the active language. */
 export function sayJarvis(text: string): void {
   if (!isSpeechSupported()) return;
   try {
@@ -208,13 +574,12 @@ export function sayJarvis(text: string): void {
     synth.cancel();
     const id = ++speakId;
     const u = new SpeechSynthesisUtterance(text);
-    const voice = resolveJarvisVoice();
-    if (voice) {
-      u.voice = voice;
-      u.lang = voice.lang;
-    }
-    u.rate = JARVIS_RATE;
-    u.pitch = JARVIS_PITCH;
+    const code = JARVIS_LANGS[currentLang].code;
+    const voice = resolveJarvisVoice(code);
+    if (voice) u.voice = voice;
+    u.lang = voice?.lang ?? code; // no installed voice for this language: the browser picks its default for the tag
+    u.rate = currentLang === 'en' ? JARVIS_RATE : 1.02;
+    u.pitch = currentLang === 'en' ? JARVIS_PITCH : 1;
     u.volume = 1;
     const done = () => {
       if (id !== speakId) return; // a newer reply replaced this one
@@ -499,7 +864,20 @@ export class JarvisListener {
   private busy = false;
   private queued: Float32Array | null = null;
 
-  constructor(private readonly events: JarvisListenerEvents, private readonly lang = 'en-US') {}
+  constructor(private readonly events: JarvisListenerEvents, private lang = 'en-US') {}
+
+  /** Switches the recognition language (BCP-47). Fast mode restarts its recogniser with the new `lang`; offline Whisper stays English-only. */
+  setLang(lang: string): void {
+    if (lang === this.lang) return;
+    this.lang = lang;
+    const Ctor = getRecognitionCtor();
+    if (this.active && this.mode === 'fast' && Ctor) {
+      window.clearTimeout(this.fastTimer);
+      this.recGen++;
+      this.dropRec();
+      this.fastTimer = window.setTimeout(() => this.beginFast(Ctor), 120);
+    }
+  }
 
   get isActive(): boolean {
     return this.active;
@@ -650,7 +1028,7 @@ export class JarvisListener {
       if (this.firedIdx === i) return; // this utterance already triggered its command
       const cmd = parseJarvisCommand(text);
       const needsFinal =
-        !cmd || cmd.action.kind === 'suggest' || (cmd.action.kind === 'rpm' && /\b(?:set|change|put)\b|^\s*(?:(?:hey|okay|ok) )?(?:jarvis[ ,]*)?rpm\b/i.test(text)); // numbers / bare "Jarvis" may still be growing
+        !cmd || cmd.action.kind === 'suggest' || cmd.action.kind === 'heat' || (cmd.action.kind === 'rpm' && /\b(?:set|change|put)\b|^\s*(?:(?:hey|okay|ok) )?(?:jarvis[ ,]*)?rpm\b/i.test(text)); // numbers / bare "Jarvis" may still be growing
       if (needsFinal) {
         window.clearTimeout(this.interimTimer);
         this.pendingKey = '';
