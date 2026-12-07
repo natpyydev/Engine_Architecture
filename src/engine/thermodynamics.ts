@@ -335,11 +335,6 @@ export function calculateThermodynamics(
   return stageModel(normDeg, volumeCc, params, getExpansionExponent(params));
 }
 
-/** Net indicated work from integrating the plotted P-V loop (should equal W_net). */
-export function getLoopAreaJ(params: EngineParams = DEFAULT_ENGINE_PARAMS): number {
-  return loopWorkFromCache(buildLoopCache(params), getExpansionExponent(params));
-}
-
 export interface CyclePoint {
   crankDeg: number;
   volumeCc: number;

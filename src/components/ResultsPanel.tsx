@@ -133,26 +133,62 @@ const STATUS = {
   overheat: { text: 'text-bad', badge: 'bg-bad/15 border-bad text-bad', label: 'OVERHEATING' },
 } as const;
 
-const Row: React.FC<{ label: string; value: string; unit: string; tone?: string; note?: string }> = ({
+const Row: React.FC<{ label: string; value: string; unit: string; tone?: string; note?: string; formula?: string[] }> = ({
   label,
   value,
   unit,
   tone = 'text-fg',
   note,
-}) => (
-  <div className="flex items-baseline justify-between gap-2 py-1 max-md:py-1.5">
-    <div className="min-w-0">
-      <div className="text-[13px] max-md:text-sm text-fg-soft">{label}</div>
-      {note && <div className="text-[11px] text-fg-muted">{note}</div>}
+  formula,
+}) => {
+  const [open, setOpen] = useState(false);
+  const body = (
+    <>
+      <div className="min-w-0 text-left">
+        <div className="text-[13px] max-md:text-sm text-fg-soft">
+          {label}
+          {formula && (
+            <span aria-hidden="true" className="ml-1 text-[10px] text-accent">
+              {open ? '▾' : 'ƒ'}
+            </span>
+          )}
+        </div>
+        {note && <div className="text-[11px] text-fg-muted">{note}</div>}
+      </div>
+      <div className="shrink-0 text-right">
+        <span data-result={label} className={`font-mono font-bold text-sm max-md:text-base ${tone}`}>
+          {value}
+        </span>
+        <span className="text-[11px] text-fg-muted ml-1">{unit}</span>
+      </div>
+    </>
+  );
+  const rowClass = 'flex w-full items-baseline justify-between gap-2 py-1 max-md:py-1.5';
+  return (
+    <div>
+      {formula ? (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          title="Click to show the equation with live numbers"
+          className={`${rowClass} cursor-pointer hover:bg-raised-hover rounded transition`}
+        >
+          {body}
+        </button>
+      ) : (
+        <div className={rowClass}>{body}</div>
+      )}
+      {formula && open && (
+        <div className="mb-1.5 px-2 py-1.5 rounded-lg border border-line bg-raised font-mono text-[11px] text-fg-soft space-y-0.5 break-words">
+          {formula.map((line) => (
+            <div key={line}>{line}</div>
+          ))}
+        </div>
+      )}
     </div>
-    <div className="shrink-0 text-right">
-      <span data-result={label} className={`font-mono font-bold text-sm max-md:text-base ${tone}`}>
-        {value}
-      </span>
-      <span className="text-[11px] text-fg-muted ml-1">{unit}</span>
-    </div>
-  </div>
-);
+  );
+};
 
 const Block: React.FC<{ title: string; formula?: string; children: React.ReactNode }> = ({ title, formula, children }) => (
   <section className="px-4 py-3 border-b border-line">
@@ -206,6 +242,22 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
   const st = STATUS[s.wall.status];
   const heatPos = (s.wall.wallTempK - WALL_MODEL.coolantTempK) / (s.wall.maxServiceTempK - WALL_MODEL.coolantTempK);
   const markerPct = Math.max(0, Math.min(1, heatPos)) * 100;
+  const nCyl = getDerivedGeometry(params).numCylinders;
+  const mat = getCylinderMaterial(params.material);
+  const resistance = 1 / WALL_MODEL.gasSideH + WALL_MODEL.wallThicknessM / mat.conductivityWmK + 1 / WALL_MODEL.coolantH;
+  const f0 = (n: number) => n.toFixed(0);
+  const fEta = [
+    `η = W_net / Q_in = ${f0(s.netWorkJ)} J / ${f0(s.qInJ)} J = ${(s.etaIndicated * 100).toFixed(1)} %`,
+    `also η = η_Otto (1 − f_loss) = ${s.etaOtto.toFixed(3)} × (1 − ${s.lossFraction.toFixed(3)})`,
+  ];
+  const fWork = [`W_net = Q_in − Q_out = ${f0(s.qInJ)} J − ${f0(s.qOutJ)} J = ${f0(s.netWorkJ)} J`];
+  const fPower = [
+    `P = W_net × N_cyl × rpm / 120 = ${f0(s.netWorkJ)} J × ${nCyl} × ${f0(rpm)} / 120 = ${op.indicatedPowerKw.toFixed(1)} kW`,
+  ];
+  const fWall = [
+    `q″ = (T_gas − T_c) / (1/h_g + t/k + 1/h_c) = (${f0(s.wall.gasEffectiveTempK)} K − ${WALL_MODEL.coolantTempK} K) / ${resistance.toExponential(2)} = ${f0(s.wall.heatFluxKWm2)} kW/m²`,
+    `T_wall = T_gas − q″/h_g = ${f0(s.wall.gasEffectiveTempK)} K − ${f0(s.wall.heatFluxKWm2 * 1000)} / ${WALL_MODEL.gasSideH} = ${f0(s.wall.wallTempK)} K`,
+  ];
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   useEffect(
@@ -248,15 +300,15 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
       <Block title="One cylinder, one cycle" formula="First Law over a cycle (ΔU = 0): W_net = Q_in − Q_out">
         <Row label="Heat input Q_in" value={s.qInJ.toFixed(0)} unit="J" tone="text-warm" />
         <Row label="Heat rejected Q_out" value={s.qOutJ.toFixed(0)} unit="J" />
-        <Row label="Net work W_net" value={s.netWorkJ.toFixed(0)} unit="J" tone="text-good" />
-        <Row label="Thermal efficiency η" value={(s.etaIndicated * 100).toFixed(1)} unit="%" tone="text-good" note="η = W_net / Q_in = 1 − Q_out / Q_in" />
+        <Row label="Net work W_net" value={s.netWorkJ.toFixed(0)} unit="J" tone="text-good" formula={fWork} />
+        <Row label="Thermal efficiency η" value={(s.etaIndicated * 100).toFixed(1)} unit="%" tone="text-good" note="η = W_net / Q_in = 1 − Q_out / Q_in" formula={fEta} />
         <Row label="Heat-loss fraction f_loss" value={s.lossFraction.toFixed(3)} unit="" note="share of ideal work lost to wall heat loss" />
         <Row label="Peak gas temperature" value={s.peakTempK.toFixed(0)} unit="K" tone="text-warm" />
         <Row label="Peak gas pressure" value={s.peakPressureBar.toFixed(0)} unit="bar" tone="text-accent" />
       </Block>
 
       <Block title={`Whole engine at ${rpm.toFixed(0)} rpm`} formula="Power = W_net × 8 cylinders × (rpm / 120)">
-        <Row label="Indicated power" value={op.indicatedPowerKw.toFixed(1)} unit="kW" tone="text-good" />
+        <Row label="Indicated power" value={op.indicatedPowerKw.toFixed(1)} unit="kW" tone="text-good" formula={fPower} />
         <Row label="Indicated torque" value={s.indicatedTorqueNm.toFixed(0)} unit="N·m" />
         <Row label="Fuel use" value={op.fuelLitersPerHour.toFixed(1)} unit="L/h" />
         <Row
@@ -269,8 +321,8 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
       </Block>
 
       <Block title="Cylinder wall" formula="q″ = (T_gas − T_coolant) / (1/h_g + t/k + 1/h_c)">
-        <Row label="Wall temperature" value={s.wall.wallTempK.toFixed(0)} unit={`K (${(s.wall.wallTempK - 273.15).toFixed(0)} °C)`} tone={st.text} />
-        <Row label="Heat flux through wall" value={s.wall.heatFluxKWm2.toFixed(0)} unit="kW/m²" />
+        <Row label="Wall temperature" value={s.wall.wallTempK.toFixed(0)} unit={`K (${(s.wall.wallTempK - 273.15).toFixed(0)} °C)`} tone={st.text} formula={fWall} />
+        <Row label="Heat flux through wall" value={s.wall.heatFluxKWm2.toFixed(0)} unit="kW/m²" formula={fWall} />
         <Row
           label="Margin to material limit"
           value={`${s.wall.marginK >= 0 ? '+' : ''}${s.wall.marginK.toFixed(0)}`}

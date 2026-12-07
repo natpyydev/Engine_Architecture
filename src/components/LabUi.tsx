@@ -71,32 +71,10 @@ export const LabSlider: React.FC<{
   </div>
 );
 
-/** Small read-only result tile. */
-export const LabStat: React.FC<{ label: string; value: string; tone?: string }> = ({ label, value, tone = 'text-slate-100' }) => (
-  <div className="bg-slate-900/80 border border-slate-800 rounded-lg px-2 py-1.5 min-w-0">
-    <div className="text-[9px] uppercase tracking-wide text-slate-500 truncate">{label}</div>
-    <div className={`text-[13px] font-extrabold font-mono truncate ${tone}`}>{value}</div>
-  </div>
-);
-
 /** Thin "label ........ value" row for secondary readouts. */
 export const LabRow: React.FC<{ label: string; value: string; tone?: string }> = ({ label, value, tone = 'text-slate-200' }) => (
   <div className="flex items-center justify-between text-[10px] font-mono">
     <span className="text-slate-500">{label}</span>
     <span className={tone}>{value}</span>
-  </div>
-);
-
-/** Crisp uppercase monospace micro-header, e.g. "SYS // TELEMETRY". */
-export const HudTag: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
-  <div className={`hud-tag ${className}`}>{children}</div>
-);
-
-/** Panel card with sci-fi corner brackets, a faint dot-grid backdrop and an optional micro-header (e.g. kicker="THERMAL // MATRIX"). */
-export const LabCard: React.FC<{ title?: string; kicker?: string; className?: string; children: React.ReactNode }> = ({ title, kicker, className = '', children }) => (
-  <div className={`hud-brackets hud-grid relative bg-raised border border-line rounded-lg p-2.5 ${className}`}>
-    {kicker && <HudTag className="mb-1">{kicker}</HudTag>}
-    {title && <div className="text-xs font-bold text-fg mb-1.5">{title}</div>}
-    {children}
   </div>
 );

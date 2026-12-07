@@ -15,6 +15,7 @@ import { ViewMode } from '../engine/types';
 import { EXPERIMENT_PRESETS, ExperimentPreset, presetEngineParams } from '../engine/experimentPresets';
 import { GearboxSection, GearboxSectionProps } from './GearboxSection';
 import { CollapsibleSection } from './CollapsibleSection';
+import { MaterialCompareModal } from './MaterialCompareModal';
 
 export const RPM_RANGE = { min: 500, max: 7000, step: 100 } as const;
 export const ANIMATION_SPEEDS: { label: string; factor: number }[] = [
@@ -226,6 +227,7 @@ const Segmented: React.FC<{
 /** The only control panel: engine run, the three required controls, and the view mode. */
 export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
   const L = ENGINE_PARAM_LIMITS;
+  const [compareOpen, setCompareOpen] = useState(false);
   const geo = getDerivedGeometry(p.params);
   const dispL = getTotalDisplacementL(p.params);
   const summary = getCycleSummary(p.params);
@@ -392,18 +394,39 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
         title="Cylinder Material"
         subtitle="Changes how fast heat flows through the cylinder wall (thermal conductivity k)."
       >
-        <select
-          value={p.params.material}
-          onChange={(e) => p.onChangeParams({ material: e.target.value as CylinderMaterialId })}
-          className="w-full min-h-[44px] bg-raised border border-line-strong rounded-lg px-3 py-2 text-base lg:text-sm text-fg cursor-pointer"
-          aria-label="Cylinder material"
-        >
-          {CYLINDER_MATERIAL_ORDER.map((id) => (
-            <option key={id} value={id}>
-              {CYLINDER_MATERIALS[id].label}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-stretch gap-2">
+          <select
+            value={p.params.material}
+            onChange={(e) => p.onChangeParams({ material: e.target.value as CylinderMaterialId })}
+            className="min-w-0 flex-1 min-h-[44px] bg-raised border border-line-strong rounded-lg px-3 py-2 text-base lg:text-sm text-fg cursor-pointer"
+            aria-label="Cylinder material"
+          >
+            {CYLINDER_MATERIAL_ORDER.map((id) => (
+              <option key={id} value={id}>
+                {CYLINDER_MATERIALS[id].label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setCompareOpen(true)}
+            title="Compare all cylinder materials at the current rpm, heat input and displacement"
+            className="shrink-0 min-h-[44px] px-3 rounded-lg border border-line-strong bg-raised text-xs font-semibold text-fg-soft hover:text-fg hover:bg-raised-hover transition"
+          >
+            Compare All
+          </button>
+        </div>
+        {compareOpen && (
+          <MaterialCompareModal
+            params={p.params}
+            rpm={p.rpm}
+            onSelect={(id) => {
+              p.onChangeParams({ material: id });
+              setCompareOpen(false);
+            }}
+            onClose={() => setCompareOpen(false)}
+          />
+        )}
         <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[13px]">
           <span className="text-fg-muted">Conductivity k</span>
           <span className="text-right font-mono text-fg">{material.conductivityWmK} W/m·K</span>

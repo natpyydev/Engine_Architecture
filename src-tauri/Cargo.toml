@@ -1,6 +1,6 @@
 [package]
 name = "physics-engine-lab"
-version = "1.0.0"
+version = "1.9.0"
 description = "Physics Engine Lab: interactive 3D four-stroke V8 simulator"
 edition = "2021"
 

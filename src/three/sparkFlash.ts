@@ -22,7 +22,10 @@ export class SparkFlashTracker {
     const prev = this.lastAngle[idx];
     this.lastAngle[idx] = crankDeg;
 
-    const near = Math.abs(crankDeg - TDC_POWER_DEG) <= HALF_WINDOW_DEG;
+    // Only re-trigger while the crank is actually turning: when paused inside the TDC window the angle is
+    // frozen, so the flash must fade out instead of staying lit.
+    const moved = prev === undefined || Math.abs(crankDeg - prev) > 1e-6;
+    const near = moved && Math.abs(crankDeg - TDC_POWER_DEG) <= HALF_WINDOW_DEG;
     const crossed = prev !== undefined && prev < TDC_POWER_DEG && crankDeg >= TDC_POWER_DEG && crankDeg - prev < 90;
     let v = this.level[idx] ?? 0;
     v = near || crossed ? 1 : v * Math.exp(-dt * DECAY_PER_S);

@@ -285,7 +285,3 @@ export const ENGINES: Record<EngineId, EngineSpecConfig> = {
     ],
   },
 };
-
-export function getEngineConfig(id: EngineId): EngineSpecConfig {
-  return ENGINES[id] || ENGINES.v8_lexus;
-}

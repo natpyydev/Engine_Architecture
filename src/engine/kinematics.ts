@@ -18,12 +18,6 @@ export function calculatePistonDisplacement(phiRad: number, params: EngineParams
   return r * (1 - Math.cos(phiRad)) + l * (1 - Math.sqrt(underRadical));
 }
 
-/** Connecting-rod tilt angle beta = asin(lambda sin(phi)), radians. */
-export function calculateConRodAngle(phiRad: number, params: EngineParams = DEFAULT_ENGINE_PARAMS): number {
-  const lambda = getDerivedGeometry(params).rodToCrankRatio;
-  return Math.asin(lambda * Math.sin(phiRad));
-}
-
 /** Instantaneous cylinder volume in cc: V = V_clearance + (piston area) x (displacement from TDC). */
 export function calculateCylinderVolume(phiRad: number, params: EngineParams = DEFAULT_ENGINE_PARAMS): number {
   const geo = getDerivedGeometry(params);
