@@ -26,6 +26,13 @@ interface HudEvent {
   error?: boolean;
 }
 
+export interface JarvisLive {
+  /** Normalised mic level 0..1 */
+  level: number;
+  /** Words heard so far in the phrase being spoken ('' when idle) */
+  text: string;
+}
+
 export interface JarvisVoice {
   supported: boolean;
   active: boolean;
@@ -38,6 +45,8 @@ export interface JarvisVoice {
   /** Fading out (the last 300 ms before it disappears) */
   fading: boolean;
   toggle: () => void;
+  /** Live mic level + interim words without re-rendering the app (60 updates a second would be too heavy) */
+  subscribeLive: (cb: (live: JarvisLive) => void) => () => void;
   dismissSuggestions: () => void;
   /** Runs a phrase as if it was spoken (used by the suggestion chips) */
   say: (phrase: string) => void;
@@ -64,6 +73,19 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
   const timers = useRef<number[]>([]);
   const suggestTimer = useRef(0);
   const nextId = useRef(1);
+  const live = useRef<JarvisLive>({ level: 0, text: '' });
+  const liveSubs = useRef(new Set<(l: JarvisLive) => void>());
+  const pushLive = useCallback((patch: Partial<JarvisLive>) => {
+    live.current = { ...live.current, ...patch };
+    liveSubs.current.forEach((cb) => cb(live.current));
+  }, []);
+  const subscribeLive = useCallback((cb: (l: JarvisLive) => void) => {
+    liveSubs.current.add(cb);
+    cb(live.current);
+    return () => {
+      liveSubs.current.delete(cb);
+    };
+  }, []);
 
   const show = useCallback((e: Omit<HudEvent, 'id'>, ms: number) => {
     timers.current.forEach((t) => window.clearTimeout(t));
@@ -101,6 +123,8 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
       listenerRef.current = new JarvisListener({
         onListening: setListening,
         onMode: setMode,
+        onInterimTranscript: (text) => pushLive({ text }),
+        onAudioLevel: (level) => pushLive({ level }),
         onError: (message, fatal) => {
           if (fatal) setActive(false);
           show({ heard: message, reply: null, error: true }, ERROR_MS);
@@ -119,7 +143,7 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
       });
     }
     return listenerRef.current;
-  }, [show, runCommand]);
+  }, [show, runCommand, pushLive]);
 
   const toggle = useCallback(() => {
     const l = getListener();
@@ -151,7 +175,44 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
     []
   );
 
-  return { supported, active, listening, mode, model, event, suggestions, fading, toggle, dismissSuggestions, say };
+  return { supported, active, listening, mode, model, event, suggestions, fading, toggle, subscribeLive, dismissSuggestions, say };
+}
+
+/** Thin live mic-level bar; updates its own DOM node so the app never re-renders for it. */
+const LevelBar: React.FC<{ voice: JarvisVoice; className?: string }> = ({ voice, className = '' }) => {
+  const fill = useRef<HTMLSpanElement>(null);
+  const { subscribeLive } = voice;
+  useEffect(
+    () =>
+      subscribeLive((l) => {
+        if (fill.current) fill.current.style.transform = `scaleX(${l.level.toFixed(2)})`;
+      }),
+    [subscribeLive]
+  );
+  return (
+    <span aria-hidden="true" className={`block h-[3px] rounded-full bg-line-strong overflow-hidden ${className}`}>
+      <span ref={fill} className="block h-full w-full bg-accent origin-left transition-transform duration-75" style={{ transform: 'scaleX(0)' }} />
+    </span>
+  );
+};
+
+/** Words heard so far in the current phrase (cleared 3 s after the last update). */
+function useLiveText(voice: JarvisVoice): string {
+  const [text, setText] = useState('');
+  const { subscribeLive } = voice;
+  useEffect(() => {
+    let t = 0;
+    const off = subscribeLive((l) => {
+      setText(l.text);
+      window.clearTimeout(t);
+      if (l.text) t = window.setTimeout(() => setText(''), 3000);
+    });
+    return () => {
+      off();
+      window.clearTimeout(t);
+    };
+  }, [subscribeLive]);
+  return text;
 }
 
 /** Header "Voice" toggle with a pulsing indicator while the mic is open. Shown wherever a recogniser or the microphone API exists. */
@@ -171,6 +232,7 @@ export const JarvisMicButton: React.FC<{ voice: JarvisVoice }> = ({ voice }) => 
     >
       {active ? <Mic className="w-[18px] h-[18px] text-accent" aria-hidden="true" /> : <MicOff className="w-[18px] h-[18px] text-accent" aria-hidden="true" />}
       <span className="hidden sm:inline text-xs font-semibold">Voice</span>
+      {active && <LevelBar voice={voice} className="absolute left-2 right-2 bottom-1" />}
       {active && (
         <span aria-hidden="true" className="absolute -top-1 -right-1 flex w-2.5 h-2.5">
           {live && <span className="absolute inline-flex w-full h-full rounded-full bg-accent opacity-70 animate-ping motion-reduce:animate-none" />}
@@ -181,12 +243,14 @@ export const JarvisMicButton: React.FC<{ voice: JarvisVoice }> = ({ voice }) => 
   );
 };
 
-/** Persistent status while the mic is on and no command pill is showing. */
+/** Persistent status while the mic is on and no command pill is showing: engine state, live words and a mic level bar. */
 const JarvisStatusPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
   const { mode, listening } = voice;
   const { phase, progress } = voice.model;
+  const heard = useLiveText(voice);
   let text: string;
-  if (mode === 'fast') text = listening ? 'Listening (Fast Online)...' : 'Starting voice...';
+  if (heard) text = `Hearing: \u201c${heard}\u201d`;
+  else if (mode === 'fast') text = listening ? 'Listening (Fast Online)...' : 'Starting voice...';
   else if (phase === 'downloading') text = `Downloading voice model... ${Math.round(progress * 100)}%`;
   else if (phase === 'ready') text = listening ? 'Listening (Offline)...' : 'Opening microphone...';
   else text = 'Loading offline voice model...';
@@ -194,10 +258,13 @@ const JarvisStatusPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-line-strong bg-panel/90 backdrop-blur-md shadow-lg text-xs sm:text-sm text-fg-muted"
+      className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-7rem)] sm:max-w-md inline-flex flex-col gap-1 px-3.5 py-2 rounded-2xl border border-line-strong bg-panel/90 backdrop-blur-md shadow-lg text-xs sm:text-sm text-fg-muted"
     >
-      <Mic className="w-4 h-4 shrink-0 text-accent" aria-hidden="true" />
-      <span className="truncate">{text}</span>
+      <span className="inline-flex items-center gap-2 min-w-0">
+        <Mic className="w-4 h-4 shrink-0 text-accent" aria-hidden="true" />
+        <span className={`truncate ${heard ? 'font-mono text-fg' : ''}`}>{text}</span>
+      </span>
+      <LevelBar voice={voice} className="w-full" />
     </div>
   );
 };
@@ -254,8 +321,16 @@ export const JarvisPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
             <span className="truncate">{e.heard}</span>
           ) : (
             <span className="truncate">
-              <span className="font-mono">&ldquo;{e.heard}&rdquo;</span>
-              {e.reply ? <span className="text-accent font-semibold"> → {e.reply}</span> : <span> · not a command</span>}
+              {e.reply ? (
+                <>
+                  <span className="font-mono">&ldquo;{e.heard}&rdquo;</span>
+                  <span className="text-accent font-semibold"> → {e.reply}</span>
+                </>
+              ) : (
+                <>
+                  Heard: <span className="font-mono">&ldquo;{e.heard}&rdquo;</span> (not a command)
+                </>
+              )}
             </span>
           )}
         </div>

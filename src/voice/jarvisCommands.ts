@@ -174,6 +174,8 @@ export function buildSuggestions(ctx?: JarvisContext): JarvisSuggestions {
 
 /* ------------------------------------------------------------------ spoken confirmations */
 
+/** Upper bound for the "J.A.R.V.I.S. is speaking" mute, in case speechSynthesis never fires onend. */
+const SPEAK_SAFETY_MS = 4000;
 let speaking = false;
 let quietUntil = 0;
 let spokeAt = 0;
@@ -188,12 +190,12 @@ function plain(text: string): string {
 /** True while J.A.R.V.I.S. is talking (and a moment after), so the mic does not "hear" its own replies. */
 export function isJarvisSpeaking(): boolean {
   const now = performance.now();
-  return (speaking && now - spokeAt < 20000) || now < quietUntil;
+  return (speaking && now - spokeAt < SPEAK_SAFETY_MS) || now < quietUntil; // Chrome/macOS WebViews can leave `speaking` stuck: never block the mic longer than this
 }
 
 /** True when a transcript is just J.A.R.V.I.S.'s own last reply picked up by the microphone. */
 function isJarvisEcho(heard: string): boolean {
-  if (performance.now() - lastSpokenAt > 12000) return false;
+  if (performance.now() - lastSpokenAt > 20000) return false;
   const h = plain(heard).replace(/^(?:hey |okay |ok )?jarvis\s*/, '');
   return h.length >= 6 && lastSpoken.includes(h);
 }
@@ -397,11 +399,25 @@ export type VoiceMode = 'fast' | 'offline';
 const TARGET_RATE = 16000;
 const FRAME_SIZE = 2048;
 const MIN_SPEECH_S = 0.4;
-const MAX_SPEECH_S = 2.2;
-const SILENCE_S = 0.32;
+const MAX_SPEECH_S = 2.5; // force-flush so noisy rooms never leave the recorder stuck
+const SILENCE_S = 0.35;
+const CALIBRATION_S = 0.4;
+const INTERIM_DEBOUNCE_MS = 150;
 const PRE_ROLL_S = 0.25;
 const MIN_THRESHOLD = 0.015; // RMS (0..1) a voice must exceed
-const NOISE_MARGIN = 3; // threshold = ambient noise x this
+const NOISE_MARGIN = 2.4; // threshold = max(MIN_THRESHOLD, ambient noise x this)
+
+const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
+const IS_SAFARI = typeof navigator !== 'undefined' && /^((?!chrome|android|crios|edg).)*safari/i.test(navigator.userAgent);
+
+/** RMS (0..~0.5) -> 0..1 for the level meter. */
+function toLevel(rms: number): number {
+  return Math.min(1, Math.sqrt(rms) * 2.2);
+}
+
+function cmdKey(cmd: JarvisCommand): string {
+  return JSON.stringify(cmd.action);
+}
 
 /** Whisper writes sound effects like "[BLANK_AUDIO]", "(music)" or "*click*": not speech. */
 function cleanTranscript(text: string): string {
@@ -424,6 +440,10 @@ export interface JarvisListenerEvents {
   onListening: (listening: boolean) => void;
   /** Which engine is active */
   onMode: (mode: VoiceMode) => void;
+  /** Live (not yet final) words while the user is still speaking; '' clears it */
+  onInterimTranscript?: (text: string) => void;
+  /** Normalised microphone level 0..1 (about 20 times per second) */
+  onAudioLevel?: (level: number) => void;
   /** `fatal` = listening stopped for good (permission denied, no mic, model failed...) */
   onError: (message: string, fatal: boolean) => void;
 }
@@ -443,6 +463,18 @@ export class JarvisListener {
   private preloadTimer = 0;
   private startedAt = 0;
   private quickEnds = 0;
+  private watchTimer = 0;
+  private interimTimer = 0;
+  private recGen = 0;
+  private started = false;
+  private sessionResults = 0;
+  private emptyRuns = 0;
+  private voiceSeen = false;
+  private pendingKey = '';
+  private firedIdx = -1;
+  private firedKey = '';
+  private meter: { stream: MediaStream; ctx: AudioContext; timer: number } | null = null;
+  private meterGen = 0;
 
   // offline (Whisper)
   private stream: MediaStream | null = null;
@@ -455,6 +487,9 @@ export class JarvisListener {
   private tail: Float32Array = new Float32Array(0);
   private frac = 0;
   private noise = 0.005;
+  private calibSum = 0;
+  private calibSamples = 0;
+  private minRms = Infinity;
   private recording = false;
   private chunks: Float32Array[] = [];
   private total = 0;
@@ -489,6 +524,8 @@ export class JarvisListener {
     this.mode = null;
     this.teardownFast();
     this.teardownOffline();
+    this.events.onAudioLevel?.(0);
+    this.events.onInterimTranscript?.('');
     this.events.onListening(false);
   }
 
@@ -512,16 +549,17 @@ export class JarvisListener {
     this.mode = 'fast';
     this.events.onMode('fast');
     this.quickEnds = 0;
+    this.emptyRuns = 0;
+    this.voiceSeen = false;
     window.addEventListener('offline', this.onOffline);
     // Warm the Whisper cache in the background so the offline fallback is instant (and works in Airplane Mode later)
     this.preloadTimer = window.setTimeout(() => whisper.load(), 4000);
+    void this.openMeter();
     this.beginFast(Ctor);
   }
 
-  private teardownFast(): void {
-    window.removeEventListener('offline', this.onOffline);
-    window.clearTimeout(this.fastTimer);
-    window.clearTimeout(this.preloadTimer);
+  private dropRec(): void {
+    window.clearTimeout(this.watchTimer);
     const rec = this.rec;
     this.rec = null;
     if (rec) {
@@ -537,46 +575,171 @@ export class JarvisListener {
     }
   }
 
+  private teardownFast(): void {
+    window.removeEventListener('offline', this.onOffline);
+    window.clearTimeout(this.fastTimer);
+    window.clearTimeout(this.preloadTimer);
+    window.clearTimeout(this.interimTimer);
+    this.recGen++;
+    this.dropRec();
+    this.closeMeter();
+  }
+
+  /** Level meter for fast mode: a second, read-only microphone stream into an AnalyserNode (skipped on Safari, where it can disturb recognition). */
+  private async openMeter(): Promise<void> {
+    if (!hasMic() || IS_SAFARI || this.meter) return;
+    const gen = ++this.meterGen;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+      if (!this.active || this.mode !== 'fast' || gen !== this.meterGen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const ctx = new Ctor();
+      await ctx.resume().catch(() => undefined);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const data = new Float32Array(analyser.fftSize);
+      const timer = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+        const level = toLevel(Math.sqrt(sum / data.length));
+        if (level > 0.35 && !isJarvisSpeaking()) this.voiceSeen = true;
+        this.events.onAudioLevel?.(level);
+      }, 50);
+      this.meter = { stream, ctx, timer };
+    } catch {
+      /* the meter is optional: recognition still works without it */
+    }
+  }
+
+  private closeMeter(): void {
+    this.meterGen++;
+    const m = this.meter;
+    this.meter = null;
+    if (m) {
+      window.clearInterval(m.timer);
+      m.stream.getTracks().forEach((t) => t.stop());
+      void m.ctx.close().catch(() => undefined);
+    }
+    this.events.onAudioLevel?.(0);
+  }
+
+  private handleFastResult(i: number, r: JarvisResult, gen: number): void {
+    const alts: string[] = [];
+    for (let a = 0; a < r.length; a++) {
+      const t = r[a].transcript.trim();
+      if (t) alts.push(t);
+    }
+    if (alts.length === 0) return;
+    this.sessionResults++;
+    this.emptyRuns = 0;
+    this.voiceSeen = false;
+
+    if (!r.isFinal) {
+      const text = alts[0];
+      if (isJarvisSpeaking() || isJarvisEcho(text)) return;
+      this.events.onInterimTranscript?.(text);
+      if (this.firedIdx === i) return; // this utterance already triggered its command
+      const cmd = parseJarvisCommand(text);
+      const needsFinal =
+        !cmd || cmd.action.kind === 'suggest' || (cmd.action.kind === 'rpm' && /\b(?:set|change|put)\b|^\s*(?:(?:hey|okay|ok) )?(?:jarvis[ ,]*)?rpm\b/i.test(text)); // numbers / bare "Jarvis" may still be growing
+      if (needsFinal) {
+        window.clearTimeout(this.interimTimer);
+        this.pendingKey = '';
+        return;
+      }
+      const key = cmdKey(cmd);
+      if (key === this.pendingKey) return; // same candidate already waiting for its debounce
+      this.pendingKey = key;
+      window.clearTimeout(this.interimTimer);
+      this.interimTimer = window.setTimeout(() => {
+        if (!this.active || this.mode !== 'fast' || gen !== this.recGen) return;
+        this.firedIdx = i;
+        this.firedKey = key;
+        this.pendingKey = '';
+        this.events.onInterimTranscript?.('');
+        this.emitHeard([text]);
+      }, INTERIM_DEBOUNCE_MS);
+      return;
+    }
+
+    window.clearTimeout(this.interimTimer);
+    this.pendingKey = '';
+    this.events.onInterimTranscript?.('');
+    if (this.firedIdx === i) {
+      this.firedIdx = -1;
+      for (const alt of alts) {
+        const cmd = parseJarvisCommand(alt);
+        if (cmd) {
+          if (cmdKey(cmd) === this.firedKey) return; // already done from the interim transcript
+          break;
+        }
+      }
+    }
+    this.emitHeard(alts);
+  }
+
   private beginFast(Ctor: JarvisRecognitionCtor): void {
     if (!this.active || this.mode !== 'fast' || this.rec) return;
+    const gen = ++this.recGen;
     const rec = new Ctor();
     rec.continuous = true;
-    rec.interimResults = false;
+    rec.interimResults = true;
     rec.lang = this.lang;
     rec.maxAlternatives = 3;
-    rec.onstart = () => this.events.onListening(true);
+    this.sessionResults = 0;
+    this.firedIdx = -1;
+    this.firedKey = '';
+    this.pendingKey = '';
+    this.started = false;
+    rec.onstart = () => {
+      this.started = true;
+      window.clearTimeout(this.watchTimer);
+      this.events.onListening(true);
+    };
     rec.onresult = (e) => {
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (!r.isFinal) continue;
-        const alts: string[] = [];
-        for (let a = 0; a < r.length; a++) {
-          const t = r[a].transcript.trim();
-          if (t) alts.push(t);
-        }
-        this.emitHeard(alts);
-      }
+      for (let i = e.resultIndex; i < e.results.length; i++) this.handleFastResult(i, e.results[i], gen);
     };
     rec.onerror = (e) => {
-      if (e.error === 'no-speech' || e.error === 'aborted') return; // normal: the session simply restarts
+      if (e.error === 'no-speech' || e.error === 'aborted') return; // normal: onend restarts the session
       this.switchToOffline(); // network, service-not-allowed, not-allowed, language-not-supported...
     };
     rec.onend = () => {
+      window.clearTimeout(this.watchTimer);
       this.rec = null;
       if (!this.active || this.mode !== 'fast') return;
-      this.quickEnds = performance.now() - this.startedAt < 1500 ? this.quickEnds + 1 : 0;
-      if (this.quickEnds >= 4) {
+      const quick = performance.now() - this.startedAt < 1500;
+      this.quickEnds = quick ? this.quickEnds + 1 : 0;
+      this.emptyRuns = this.sessionResults === 0 ? this.emptyRuns + 1 : 0;
+      // Keeps ending at once, or the mic hears speech but the recogniser never returns text: use Whisper instead
+      if (this.quickEnds >= 4 || (this.emptyRuns >= 4 && this.voiceSeen)) {
         this.switchToOffline();
         return;
       }
-      this.fastTimer = window.setTimeout(() => this.beginFast(Ctor), Math.min(2000, 150 * 2 ** this.quickEnds));
+      this.fastTimer = window.setTimeout(() => this.beginFast(Ctor), quick ? Math.min(2000, 150 * 2 ** this.quickEnds) : 60);
     };
     this.rec = rec;
     this.startedAt = performance.now();
+    // Watchdog: a session that never reports "started" is aborted and restarted instead of hanging in "Listening..."
+    this.watchTimer = window.setTimeout(() => {
+      if (!this.active || this.mode !== 'fast' || this.started || gen !== this.recGen) return;
+      this.dropRec();
+      this.quickEnds++;
+      if (this.quickEnds >= 3) this.switchToOffline();
+      else this.fastTimer = window.setTimeout(() => this.beginFast(Ctor), 150);
+    }, 10000);
     try {
       rec.start();
     } catch {
-      this.rec = null;
+      this.dropRec();
       this.switchToOffline();
     }
   }
@@ -610,11 +773,12 @@ export class JarvisListener {
     this.closeMic();
     this.resetVad();
     this.queued = null;
+    this.events.onAudioLevel?.(0);
   }
 
   private async openMic(session: number): Promise<void> {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+      const stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
       if (!this.active || session !== this.session) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -623,7 +787,15 @@ export class JarvisListener {
       if (!Ctor) throw new Error('AudioContext is not available.');
       const audioCtx = new Ctor();
       await audioCtx.resume().catch(() => undefined);
+      if (audioCtx.state !== 'running') {
+        const resume = () => void audioCtx.resume().catch(() => undefined);
+        document.addEventListener('pointerdown', resume, { once: true });
+        this.events.onError('Audio is paused by the browser. Tap anywhere to enable the microphone.', false);
+      }
       this.stream = stream;
+      this.calibSum = 0;
+      this.calibSamples = 0;
+      this.noise = 0.005;
       this.audioCtx = audioCtx;
       this.ratio = audioCtx.sampleRate / TARGET_RATE;
       this.tail = new Float32Array(0);
@@ -708,18 +880,31 @@ export class JarvisListener {
   private onFrame(raw: Float32Array): void {
     const frame = this.downsample(raw);
     if (frame.length === 0) return;
-    // Never listen while J.A.R.V.I.S. speaks (or before the model is ready)
-    if (isJarvisSpeaking() || !whisper.ready) {
-      this.resetVad();
-      return;
-    }
     let sum = 0;
     for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
     const rms = Math.sqrt(sum / frame.length);
+    this.events.onAudioLevel?.(toLevel(rms));
+
+    // Never listen while J.A.R.V.I.S. speaks
+    if (isJarvisSpeaking()) {
+      this.resetVad();
+      return;
+    }
+    // Calibrate the ambient noise floor (engine audio, BGM, fans) during the first 0.4 s
+    if (this.calibSamples < CALIBRATION_S * TARGET_RATE) {
+      this.calibSum += rms * frame.length;
+      this.calibSamples += frame.length;
+      this.noise = Math.max(0.002, this.calibSum / this.calibSamples);
+      return;
+    }
+    if (!whisper.ready) {
+      this.resetVad();
+      return;
+    }
     const threshold = Math.max(MIN_THRESHOLD, this.noise * NOISE_MARGIN);
 
     if (!this.recording) {
-      if (rms < threshold) this.noise = this.noise * 0.95 + rms * 0.05; // track ambient noise
+      if (rms < threshold) this.noise = this.noise * 0.97 + rms * 0.03; // adapt slowly while idle
       this.preRoll.push(frame);
       this.preRollLen += frame.length;
       while (this.preRollLen > PRE_ROLL_S * TARGET_RATE && this.preRoll.length > 1) this.preRollLen -= this.preRoll.shift()!.length;
@@ -728,6 +913,7 @@ export class JarvisListener {
         this.chunks = this.preRoll;
         this.total = this.preRollLen;
         this.silent = 0;
+        this.minRms = rms;
         this.preRoll = [];
         this.preRollLen = 0;
       }
@@ -736,13 +922,17 @@ export class JarvisListener {
 
     this.chunks.push(frame);
     this.total += frame.length;
+    this.minRms = Math.min(this.minRms, rms);
     this.silent = rms > threshold * 0.7 ? 0 : this.silent + frame.length;
-    if (this.silent >= SILENCE_S * TARGET_RATE || this.total >= MAX_SPEECH_S * TARGET_RATE) this.finishPhrase();
+    const forced = this.total >= MAX_SPEECH_S * TARGET_RATE;
+    if (this.silent >= SILENCE_S * TARGET_RATE || forced) this.finishPhrase(forced, threshold);
   }
 
-  private finishPhrase(): void {
+  private finishPhrase(forced: boolean, threshold: number): void {
     const voiced = this.total - this.silent;
     const audio = concat(this.chunks, this.total);
+    // A forced flush where the level never dipped means steady background noise: raise the floor so it stops triggering
+    if (forced && this.minRms > threshold * 0.7) this.noise = this.minRms;
     this.resetVad();
     if (voiced < MIN_SPEECH_S * TARGET_RATE) return;
     const clip = audio.length > MAX_SPEECH_S * TARGET_RATE ? audio.slice(0, MAX_SPEECH_S * TARGET_RATE) : audio;
