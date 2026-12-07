@@ -190,7 +190,7 @@ export function useJarvisVoice(execute: (cmd: JarvisCommand) => string | void, c
             }
           }
           const heard = alternatives[0];
-          const banter = heard.trim().length >= MIN_BANTER_CHARS ? nextBanter() : null;
+          const banter = heard.trim().length >= MIN_BANTER_CHARS && !/^(?:peace|over|execute)\W*$/i.test(heard.trim()) ? nextBanter() : null; // a lone trigger word is not chatter
           if (banter) sayJarvis(banter);
           show({ heard, reply: banter }, HUD_MS);
         },
@@ -379,6 +379,7 @@ const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ vo
         {voice.active && <LanguagePill voice={voice} />}
       </div>
       <div className="truncate">{body}</div>
+      {voice.active && <div className="truncate font-mono text-[10px] uppercase tracking-widest text-fg-soft/70">End with &ldquo;peace&rdquo; to execute instantly</div>}
       {voice.active && <LevelBar voice={voice} className="w-full" />}
     </div>
   );

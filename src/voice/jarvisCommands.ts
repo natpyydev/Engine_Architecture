@@ -318,14 +318,18 @@ const UNITS: Record<string, number> = {
 };
 const TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
 
+/** Words that may sit around a spoken number without changing it ("set it to a hundred", "500 rpm"). */
+const NUMBER_FILLERS = new Set(['and', 'rpm', 'rpms', 'revs', 'rev', 'r', 'p', 'm', 'to', 'at', 'the', 'of', 'a', 'it', 'is', 'equal', 'set', 'make', 'percent', 'engine']);
+
 /** "3000", "3 thousand", "six thousand five hundred", "thirty five hundred" -> number (null when it is not a number). */
 export function parseSpokenNumber(text: string): number | null {
-  const tokens = text.split(' ').filter((t) => t && t !== 'and' && t !== 'rpm' && t !== 'revs' && t !== 'r' && t !== 'p' && t !== 'm');
+  const tokens = text.split(' ').filter((t) => t && !NUMBER_FILLERS.has(t));
   let total = 0;
   let cur = 0;
   let seen = false;
   for (const t of tokens) {
     if (/^\d+$/.test(t)) cur += Number(t);
+    else if (/^\d+k$/.test(t)) cur += Number(t.slice(0, -1)) * 1000;
     else if (t in UNITS) cur += UNITS[t];
     else if (t in TENS) cur += TENS[t];
     else if (t === 'hundred') cur = (cur || 1) * 100;
@@ -346,12 +350,25 @@ function normalize(text: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .normalize('NFKC')
     .replace(/(\d),(?=\d{3})/g, '$1')
+    .replace(/\br p ms?\b/g, 'rpm')
+    .replace(/(\d)(?=rpms?\b)/g, '$1 ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^(?:(?:hey|okay|ok|oye) )?(?:jarvis\b|ジャービス|ジャーヴィス)\s*/, '')
     .replace(/\s*\bplease$/, '')
     .trim();
+}
+
+/** End-of-command trigger: the transcript ends with "peace", "over" or "execute" (any case, trailing punctuation ignored). */
+const END_TRIGGER = /(?:^|[\s,.;:!?-]+)(?:peace|over|execute)[\s.,;:!?]*$/i;
+
+export function endsWithTrigger(text: string): boolean {
+  return END_TRIGGER.test(text);
+}
+
+function stripTrigger(text: string): string {
+  return text.replace(END_TRIGGER, '').trim();
 }
 
 type Rule = [RegExp, (m: RegExpMatchArray) => JarvisCommand | null];
@@ -429,7 +446,7 @@ const RULES: Rule[] = [
   [/\bhigh conduction\b/, () => preset('high-conduction', 'High conduction')],
 
   [
-    /\b(?:set|change|put)\s+(?:the\s+)?(?:engine\s+)?(?:rpm|revs?)(?:\s+(?:to|at))?\s+(.+)$|^rpm\s+(.+)$/,
+    /\b(?:(?:set|change|put|make|adjust|bring|take|go)\s+)?(?:(?:it|the|engine)\s+)*(?:rpms?|revs?)(?:\s+(?:to|at|of|up to|equal to))?\s+(.+)$|^(.+?)\s+(?:rpms?|revs)$/,
     (m) => {
       const n = parseSpokenNumber((m[1] ?? m[2] ?? '').trim());
       if (n === null) return null;
@@ -442,9 +459,9 @@ const RULES: Rule[] = [
   [/\b(?:full|max(?:imum)?) heat\b|\bbuong init\b|\bcalor maximo\b|フルヒート/, () => heat(FULL_HEAT_PCT)],
   [/\b(?:low|min(?:imum)?) heat\b|\bmababang init\b|\bcalor bajo\b|ローヒート/, () => heat(LOW_HEAT_PCT)],
   [
-    /\b(?:(?:set|change|put|ilagay|fija|pon)\s+)?(?:the\s+)?(?:heat(?: input)?|throttle|init|calor|acelerador|potencia)(?:\s+(?:to|at|a|sa))?\s+(.+)$|(?:ヒート|スロットル)(?:を)?(.+)$/,
+    /\b(?:(?:set|change|put|make|adjust|ilagay|fija|pon)\s+)?(?:the\s+)?(?:heat(?: input)?|throttle|init|calor|acelerador|potencia)(?:\s+(?:to|at|a|sa))?\s+(.+)$|^(.+?)\s+(?:percent\s+)?(?:heat|throttle)$|(?:ヒート|スロットル)(?:を)?(.+)$/,
     (m) => {
-      const n = parseSpokenNumber(stripPercent((m[1] ?? m[2] ?? '').trim()));
+      const n = parseSpokenNumber(stripPercent((m[1] ?? m[2] ?? m[3] ?? '').trim()));
       if (n === null) return null;
       const L = ENGINE_PARAM_LIMITS.heatInputPct;
       return heat(Math.round(Math.min(L.max, Math.max(L.min, n))));
@@ -497,9 +514,10 @@ const RULES: Rule[] = [
 
 /** Turns what was heard (\"Hey Jarvis, set RPM to 3,000\") into a command, or null when nothing matches. Just \"Jarvis\" asks for suggestions; \"Hey Jarvis\" is a greeting. */
 export function parseJarvisCommand(heard: string): JarvisCommand | null {
-  const text = normalize(heard);
+  const spoken = stripTrigger(heard);
+  const text = normalize(spoken);
   if (!text) {
-    const bare = heard.toLowerCase().replace(/[^\p{L}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const bare = spoken.toLowerCase().replace(/[^\p{L}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
     if (/^hey jarvis$/.test(bare)) return talk('hello');
     return /^(?:(?:okay|ok) )?(?:jarvis|ジャービス|ジャーヴィス)$/.test(bare) ? { action: { kind: 'suggest' }, reply: t('help') } : null;
   }
@@ -826,7 +844,8 @@ const MIN_SPEECH_S = 0.4;
 const MAX_SPEECH_S = 2.5; // force-flush so noisy rooms never leave the recorder stuck
 const SILENCE_S = 0.35;
 const CALIBRATION_S = 0.4;
-const INTERIM_DEBOUNCE_MS = 150;
+/** Pause before a command heard without the "peace" trigger runs on its own. */
+const INTERIM_DEBOUNCE_MS = 450;
 const PRE_ROLL_S = 0.25;
 const MIN_THRESHOLD = 0.015; // RMS (0..1) a voice must exceed
 const NOISE_MARGIN = 2.4; // threshold = max(MIN_THRESHOLD, ambient noise x this)
@@ -1086,25 +1105,27 @@ export class JarvisListener {
       this.events.onInterimTranscript?.(text);
       if (this.firedIdx === i) return; // this utterance already triggered its command
       const cmd = parseJarvisCommand(text);
-      const needsFinal =
-        !cmd || cmd.action.kind === 'suggest' || cmd.action.kind === 'heat' || (cmd.action.kind === 'rpm' && /\b(?:set|change|put)\b|^\s*(?:(?:hey|okay|ok) )?(?:jarvis[ ,]*)?rpm\b/i.test(text)); // numbers / bare "Jarvis" may still be growing
-      if (needsFinal) {
+      if (!cmd || cmd.action.kind === 'suggest') {
+        // nothing to run yet (or a bare "Jarvis" that may still grow into a command): wait for more words
         window.clearTimeout(this.interimTimer);
         this.pendingKey = '';
         return;
       }
       const key = cmdKey(cmd);
-      if (key === this.pendingKey) return; // same candidate already waiting for its debounce
+      const triggered = endsWithTrigger(text); // "... peace" / "over" / "execute": run with no delay
+      if (!triggered && key === this.pendingKey) return; // same candidate already waiting for its debounce
       this.pendingKey = key;
       window.clearTimeout(this.interimTimer);
-      this.interimTimer = window.setTimeout(() => {
+      const fire = (): void => {
         if (!this.active || this.mode !== 'fast' || gen !== this.recGen) return;
         this.firedIdx = i;
         this.firedKey = key;
         this.pendingKey = '';
         this.events.onInterimTranscript?.('');
         this.emitHeard([text]);
-      }, INTERIM_DEBOUNCE_MS);
+      };
+      if (triggered) fire();
+      else this.interimTimer = window.setTimeout(fire, INTERIM_DEBOUNCE_MS);
       return;
     }
 
