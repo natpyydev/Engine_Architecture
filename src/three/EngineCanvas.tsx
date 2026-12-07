@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, useCallba
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { createEngineMaterials, EngineMaterialPalette, applyCylinderMaterial, applyHeatMap, applyRedRoomMaterials } from './materials';
+import { createEngineMaterials, EngineMaterialPalette, applyCylinderMaterial, applyHeatMap, applyRedRoomMaterials, applyHeaderThermalGlow } from './materials';
 import { V8Assembly } from './V8Assembly';
 import { FlowVisualizer } from './FlowVisualizer';
 import { CylinderTelemetry, ViewMode } from '../engine/types';
@@ -1240,6 +1240,7 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
     // Wall thermal state only changes with the params object: compute it once per change, not per frame
     let wallParams: EngineParams | null = null;
     let wall = getWallThermalState(latestProps.current.engineParams);
+    let headerTempK = wall.wallTempK; // eased, so the headers heat up and cool down smoothly
     const animate = () => {
       animId = requestAnimationFrame(animate);
       const nowMs = performance.now();
@@ -1372,6 +1373,10 @@ export const EngineCanvas = forwardRef<EngineCanvasHandle, EngineCanvasProps>(fu
           palette,
           (wall.wallTempK - WALL_MODEL.coolantTempK) / (wall.maxServiceTempK - WALL_MODEL.coolantTempK)
         );
+
+        // Exhaust headers glow with the wall temperature: cold metal -> cherry red -> orange-amber
+        headerTempK += (wall.wallTempK - headerTempK) * (1 - Math.exp(-frameDt * 2.5));
+        applyHeaderThermalGlow(palette, headerTempK);
 
         // Control 2: push bore / stroke into the meshes only when they changed (no rebuild)
         if (appliedParamsRef.current !== p.engineParams) {

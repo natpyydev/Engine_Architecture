@@ -387,7 +387,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex flex-col h-dvh w-full bg-app text-fg font-sans transition-colors duration-500">
-      <header className="shrink-0 min-h-12 pl-[max(0.75rem,env(safe-area-inset-left))] md:pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-2 md:gap-3 border-b border-line bg-panel">
+      <header className="tabular-nums transition-colors duration-500 shrink-0 min-h-12 pl-[max(0.75rem,env(safe-area-inset-left))] md:pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-2 md:gap-3 border-b border-line bg-panel">
         <div className="min-w-0 shrink flex items-center gap-2 sm:gap-3 py-1.5">
           <h1 className="text-sm sm:text-base font-extrabold tracking-widest uppercase text-fg truncate">Physics Engine Lab</h1>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

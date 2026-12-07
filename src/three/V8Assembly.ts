@@ -3,6 +3,7 @@ import { EngineMaterialPalette } from './materials';
 import { CYLINDERS, CylinderConfig } from '../engine/firingOrder';
 import { CylinderTelemetry, SeeThroughMode } from '../engine/types';
 import { EngineParams, getDerivedGeometry } from '../engine/engineParams';
+import { SparkFlashTracker } from './sparkFlash';
 
 export interface V8AssemblyNodes {
   rootGroup: THREE.Group;
@@ -151,6 +152,7 @@ function createCamLobeShape(baseR: number = 0.38, noseOffset: number = 0.22, nos
 export class V8Assembly {
   public root: THREE.Group;
   public nodes: V8AssemblyNodes;
+  private sparkFlash = new SparkFlashTracker();
   public materials: EngineMaterialPalette;
 
   private b1IntakeCamGroup!: THREE.Group;
@@ -1306,10 +1308,12 @@ export class V8Assembly {
     sparkPlug.add(terminal);
 
     const tipGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.25, 10);
-    const tip = new THREE.Mesh(tipGeo, this.materials.sparkArc);
+    const tipMat = this.materials.sparkArc.clone(); // own material per plug so each tip flashes on its own
+    tipMat.opacity = 0.1;
+    const tip = new THREE.Mesh(tipGeo, tipMat);
     tip.position.set(0, -0.75, 0);
     sparkPlug.add(tip);
-    sparkPlug.userData = { componentId: 'spark_plug', cylId: cfg.id };
+    sparkPlug.userData = { componentId: 'spark_plug', cylId: cfg.id, tip };
 
     return { inValve, exValve, inSpringPair, exSpringPair, sparkPlug, liner };
   }
@@ -1840,6 +1844,14 @@ export class V8Assembly {
     CYLINDERS.forEach((cfg, idx) => {
       const telem = telemetryList[idx];
       if (!telem) return;
+
+      // Spark plug tip: dim electrode, bright crisp flash at TDC on the power stroke
+      const tip = this.nodes.sparkPlugs[idx]?.userData.tip as THREE.Mesh | undefined;
+      if (tip) {
+        const flash = this.sparkFlash.update(idx, telem.crankAngle);
+        (tip.material as THREE.MeshBasicMaterial).opacity = 0.1 + 0.9 * flash;
+        tip.scale.set(1 + 1.6 * flash, 1 + 2.6 * flash, 1 + 1.6 * flash);
+      }
 
       const zStagger = cfg.bank === 1 ? 0.23 : -0.23;
       const zPos = this.zStart - cfg.bankIndex * this.cylinderSpacingZ + zStagger;

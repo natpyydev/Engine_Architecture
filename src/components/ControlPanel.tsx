@@ -14,6 +14,7 @@ import { getCycleSummary } from '../engine/thermodynamics';
 import { ViewMode } from '../engine/types';
 import { EXPERIMENT_PRESETS, ExperimentPreset, presetEngineParams } from '../engine/experimentPresets';
 import { GearboxSection, GearboxSectionProps } from './GearboxSection';
+import { CollapsibleSection } from './CollapsibleSection';
 
 export const RPM_RANGE = { min: 500, max: 7000, step: 100 } as const;
 export const ANIMATION_SPEEDS: { label: string; factor: number }[] = [
@@ -235,18 +236,27 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
     p.params.heatInputPct === DEFAULT_ENGINE_PARAMS.heatInputPct &&
     p.params.material === DEFAULT_ENGINE_PARAMS.material;
 
+  const activePreset = EXPERIMENT_PRESETS.find((preset) => {
+    const target = presetEngineParams(preset);
+    return (
+      p.rpm === preset.rpm &&
+      p.params.heatInputPct === target.heatInputPct &&
+      p.params.material === target.material &&
+      Math.abs(dispL - preset.displacementL) < 0.02
+    );
+  });
+
   return (
     <aside
       aria-label="Controls"
       className={
         p.embedded
-          ? 'bg-panel'
-          : 'h-full w-60 lg:w-72 xl:w-80 shrink-0 overflow-y-auto bg-panel border-r border-line pb-[env(safe-area-inset-bottom)]'
+          ? 'bg-panel tabular-nums'
+          : 'tabular-nums h-full w-60 lg:w-72 xl:w-80 shrink-0 overflow-y-auto bg-panel border-r border-line pb-[env(safe-area-inset-bottom)]'
       }
     >
       {/* Quick Presets: one-click physics experiments */}
-      <section aria-label="Quick Presets" className="px-4 py-3 border-b border-line">
-        <div className="text-[11px] font-bold uppercase tracking-widest text-accent mb-2">Quick Presets</div>
+      <CollapsibleSection title="Quick Presets" tag="Experiments" summary={activePreset?.label ?? 'Custom'}>
         <div className="grid grid-cols-2 gap-1.5">
           {EXPERIMENT_PRESETS.map((preset) => {
             const target = presetEngineParams(preset);
@@ -273,7 +283,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
             );
           })}
         </div>
-      </section>
+      </CollapsibleSection>
 
       {/* Engine */}
       <Section title="Engine" subtitle="Full-load (wide-open throttle) operation of the 8 cylinders.">

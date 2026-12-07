@@ -185,7 +185,7 @@ export const TelemetryPill: React.FC<{ params: EngineParams; rpm: number; gear: 
     <div
       role="status"
       aria-label="Live engine telemetry"
-      className={`flex flex-wrap items-center justify-center gap-y-1 py-1.5 rounded-2xl border border-line-strong bg-panel/70 backdrop-blur-md shadow-lg divide-x divide-line ${className}`}
+      className={`tabular-nums flex flex-wrap items-center justify-center gap-y-1 py-1.5 rounded-2xl border border-line-strong bg-panel/70 backdrop-blur-md shadow-lg divide-x divide-line ${className}`}
     >
       {item('RPM', rpm.toFixed(0), 'text-accent')}
       {item('Gear', gear)}
@@ -224,7 +224,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ params, rpm, gear = 
   }, [params, rpm, gear]);
 
   return (
-    <div>
+    <div className="tabular-nums">
       <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-line">
         <h2 className="text-sm font-bold text-fg">Results</h2>
         <button

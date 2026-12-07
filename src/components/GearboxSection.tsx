@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { CollapsibleSection } from './CollapsibleSection';
 import { GEAR_ORDER, Gear, REDLINE_RPM, IDLE_RPM } from '../engine/drivetrain';
 
 export interface GearboxSectionProps {
@@ -25,14 +26,11 @@ export const GearboxSection: React.FC<GearboxSectionProps> = ({ gear, engineRpm,
     'flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-lg border border-line-strong bg-raised text-sm font-semibold text-fg-soft hover:text-fg hover:bg-raised-hover disabled:opacity-40 disabled:hover:bg-raised transition';
 
   return (
-    <section className="px-4 py-3.5 border-b border-line" data-sfx="none">
-      <div className="mb-2.5">
-        <div className="text-[11px] font-bold uppercase tracking-widest text-accent">Drivetrain</div>
-        <h2 className="text-sm font-bold text-fg">Transmission (6-speed)</h2>
-        <p className="text-xs text-fg-muted leading-snug mt-0.5">
-          In gear the wheels set the engine rpm. Shift up and the rpm drops into the next ratio; shift down and it rises.
-        </p>
-      </div>
+    <CollapsibleSection title="Transmission (6-speed)" tag="Drivetrain" summary={`${gear === 'N' ? 'N' : `Gear ${gear}`} · ${engineRpm.toFixed(0)} rpm`}>
+      <div data-sfx="none">
+      <p className="text-xs text-fg-muted leading-snug mb-2.5">
+        In gear the wheels set the engine rpm. Shift up and the rpm drops into the next ratio; shift down and it rises.
+      </p>
 
       <div role="group" aria-label="Gear selector" className="grid grid-cols-7 rounded-lg overflow-hidden border border-line-strong">
         {GEAR_ORDER.map((g) => (
@@ -66,13 +64,13 @@ export const GearboxSection: React.FC<GearboxSectionProps> = ({ gear, engineRpm,
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[13px] mt-3">
         <span className="text-fg-muted">Gear</span>
-        <span className="text-right font-mono text-fg">{gear === 'N' ? 'Neutral' : `${gear}${shifting ? ' (shifting)' : ''}`}</span>
+        <span className="text-right font-mono tabular-nums text-fg">{gear === 'N' ? 'Neutral' : `${gear}${shifting ? ' (shifting)' : ''}`}</span>
         <span className="text-fg-muted">Road speed</span>
-        <span className="text-right font-mono text-fg">
+        <span className="text-right font-mono tabular-nums text-fg">
           {speedKmh.toFixed(0)} km/h · {(speedKmh * 0.621371).toFixed(0)} mph
         </span>
         <span className="text-fg-muted">Engine rpm</span>
-        <span className="text-right font-mono text-fg">{engineRpm.toFixed(0)}</span>
+        <span className="text-right font-mono tabular-nums text-fg">{engineRpm.toFixed(0)}</span>
       </div>
       <div className="mt-2 h-1.5 rounded-full bg-raised overflow-hidden" aria-hidden="true">
         <div className={`h-full transition-[width] duration-100 ${rpmFrac > 0.92 ? 'bg-bad' : 'bg-accent'}`} style={{ width: `${rpmFrac * 100}%` }} />
@@ -86,6 +84,7 @@ export const GearboxSection: React.FC<GearboxSectionProps> = ({ gear, engineRpm,
           </span>
         )}
       </p>
-    </section>
+      </div>
+    </CollapsibleSection>
   );
 };

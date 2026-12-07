@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CylinderTelemetry } from '../engine/types';
 import { CYLINDERS } from '../engine/firingOrder';
 import { getPeakCombustionTempK } from '../engine/thermodynamics';
+import { SparkFlashTracker } from './sparkFlash';
 
 /**
  * Combustion effects drawn on top of the V8: spark, flame, chamber light and exhaust puffs.
@@ -138,6 +139,7 @@ export class FlowVisualizer {
   public root: THREE.Group;
 
   private sparkMeshes: THREE.Mesh[] = [];
+  private sparkFlash = new SparkFlashTracker();
   private exhaustPuffMeshes: THREE.Mesh[] = [];
   private flameCoreMeshes: THREE.Mesh[] = [];
   private flameOuterMeshes: THREE.Mesh[] = [];
@@ -260,7 +262,12 @@ export class FlowVisualizer {
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      const sparkMesh = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 12), sparkMat);
+      // A small bright core plus a thin jagged bolt (rotated every frame) reads as a crisp electric spark
+      const sparkMesh = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 12), sparkMat);
+      const bolt = new THREE.Mesh(new THREE.BoxGeometry(0.035, 1.1, 0.035), sparkMat);
+      bolt.name = 'SparkBolt';
+      sparkMesh.add(bolt);
+      sparkMesh.visible = false;
       sparkMesh.position.set(f.headX, f.headY + 0.3, f.zPos);
       this.root.add(sparkMesh);
       this.sparkMeshes.push(sparkMesh);
@@ -334,11 +341,15 @@ export class FlowVisualizer {
       // Spark
       const spark = this.sparkMeshes[idx];
       if (spark) {
-        spark.visible = telem.isSparking;
-        (spark.material as THREE.MeshBasicMaterial).opacity = telem.isSparking ? 0.98 : 0;
-        if (telem.isSparking) {
-          const sparkScale = 1.0 + Math.random() * 0.8;
+        // Crisp flash at TDC of the power stroke (held for a few frames so it is visible at any rpm / time scale)
+        const flash = this.sparkFlash.update(idx, telem.crankAngle);
+        spark.visible = flash > 0;
+        (spark.material as THREE.MeshBasicMaterial).opacity = flash;
+        if (flash > 0) {
+          const sparkScale = (0.7 + 0.9 * flash) * (0.85 + Math.random() * 0.3);
           spark.scale.set(sparkScale, sparkScale, sparkScale);
+          const bolt = spark.children[0];
+          if (bolt) bolt.rotation.set((Math.random() - 0.5) * 1.4, 0, (Math.random() - 0.5) * 1.4);
         }
       }
 

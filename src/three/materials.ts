@@ -364,3 +364,22 @@ export function applyRedRoomMaterials(palette: EngineMaterialPalette, on: boolea
   m.emissive.copy(on ? HEADER_GLOW : new THREE.Color(0x000000));
   m.emissiveIntensity = on ? 0.55 : 0;
 }
+
+const GLOW_CHERRY = new THREE.Color(0xe01a2a);
+const GLOW_ORANGE = new THREE.Color(0xff9a1c);
+const smooth01 = (t: number) => {
+  const c = Math.min(1, Math.max(0, t));
+  return c * c * (3 - 2 * c);
+};
+
+/**
+ * Exhaust header glow from the cylinder wall temperature: cold metal below 450 K, cherry red at about
+ * 550 K, bright orange-amber from 800 K up. It sets only the emissive part, so the theme keeps its metal colour.
+ */
+export function applyHeaderThermalGlow(palette: EngineMaterialPalette, wallTempK: number) {
+  const m = palette.exhaustHeaders;
+  const heat = smooth01((wallTempK - 450) / 100); // 0 at 450 K, 1 at 550 K
+  const toOrange = smooth01((wallTempK - 550) / 250); // 0 at 550 K, 1 at 800 K
+  m.emissive.copy(GLOW_CHERRY).lerp(GLOW_ORANGE, toOrange);
+  m.emissiveIntensity = heat * (0.9 + 0.9 * toOrange);
+}
