@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Download, Send, Square, X, Wifi, WifiOff, Cpu, BookOpen, AlertTriangle, Volume2, VolumeX, ShieldCheck } from 'lucide-react';
+import { Download, Send, Square, X, Wifi, WifiOff, Cpu, BookOpen, AlertTriangle, Volume2, VolumeX, ShieldCheck } from 'lucide-react';
+import { JarvisCoreOrb, OrbState } from './JarvisCoreOrb';
 import { EngineParams } from '../engine/engineParams';
 import {
   ChatTurn,
@@ -317,6 +318,9 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
   const canDownload = status.phase === 'idle' || status.phase === 'error';
   const showDownload = canDownload && !cached;
 
+  // Mini core orb in the header: pulses while the tutor streams an answer or reads it aloud
+  const orbState: OrbState = speakingId !== null || busy ? 'speaking' : status.phase === 'downloading' || status.phase === 'loading' ? 'loading' : 'idle';
+
   return (
     <>
       {/* Dim backdrop, phones only */}
@@ -337,7 +341,7 @@ export const PhysicsAssistant: React.FC<PhysicsAssistantProps> = React.memo(({ o
       >
         <header className="shrink-0 flex items-center justify-between gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] lg:pt-2 pb-2 border-b border-line">
           <div className="flex items-center gap-2 min-w-0">
-            <Bot className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
+            <JarvisCoreOrb size={36} state={orbState} isSpeaking={orbState === 'speaking'} />
             <h2 className="hidden sm:block text-sm font-extrabold uppercase tracking-widest truncate">Physics Tutor</h2>
           </div>
           <div className="flex items-center gap-1">

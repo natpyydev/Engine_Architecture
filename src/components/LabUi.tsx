@@ -86,3 +86,17 @@ export const LabRow: React.FC<{ label: string; value: string; tone?: string }> =
     <span className={tone}>{value}</span>
   </div>
 );
+
+/** Crisp uppercase monospace micro-header, e.g. "SYS // TELEMETRY". */
+export const HudTag: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
+  <div className={`hud-tag ${className}`}>{children}</div>
+);
+
+/** Panel card with sci-fi corner brackets, a faint dot-grid backdrop and an optional micro-header (e.g. kicker="THERMAL // MATRIX"). */
+export const LabCard: React.FC<{ title?: string; kicker?: string; className?: string; children: React.ReactNode }> = ({ title, kicker, className = '', children }) => (
+  <div className={`hud-brackets hud-grid relative bg-raised border border-line rounded-lg p-2.5 ${className}`}>
+    {kicker && <HudTag className="mb-1">{kicker}</HudTag>}
+    {title && <div className="text-xs font-bold text-fg mb-1.5">{title}</div>}
+    {children}
+  </div>
+);

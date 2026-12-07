@@ -384,7 +384,7 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
         <div
           role="group"
           aria-label="Camera display mode"
-          className="inline-flex shrink-0 p-0.5 rounded-full border border-line-strong bg-panel/90 backdrop-blur shadow-lg"
+          className="hud-brackets relative inline-flex shrink-0 p-0.5 rounded-full border border-line-strong bg-panel/90 backdrop-blur shadow-lg"
         >
           {segment('ar', 'AR', 'AR Backdrop')}
           {segment('pip', 'PiP', 'PiP Cam')}
@@ -403,7 +403,7 @@ export const HandControlOverlay: React.FC<HandControlOverlayProps> = ({ mode, on
       {phase === 'error' && error && (
         <div
           role="alert"
-          className="absolute left-3 right-3 top-16 z-20 mx-auto max-w-sm rounded-lg border border-bad/60 bg-panel/95 p-3 text-xs text-fg shadow-xl backdrop-blur"
+          className="hud-brackets absolute left-3 right-3 top-16 z-20 mx-auto max-w-sm rounded-lg border border-bad/60 bg-panel/95 p-3 text-xs text-fg shadow-xl backdrop-blur"
         >
           <p className="flex items-start gap-2">
             <VideoOff className="w-4 h-4 shrink-0 text-bad mt-0.5" aria-hidden="true" />

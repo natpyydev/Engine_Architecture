@@ -8,11 +8,13 @@ import {
   VoiceMode,
   VoiceModelStatus,
   buildSuggestions,
+  isJarvisSpeaking,
   isVoiceCommandSupported,
   parseJarvisCommand,
   sayJarvis,
   subscribeVoiceModel,
 } from '../voice/jarvisCommands';
+import { JarvisCoreOrb, OrbState } from './JarvisCoreOrb';
 
 const HUD_MS = 2500;
 const ERROR_MS = 4500;
@@ -243,33 +245,56 @@ export const JarvisMicButton: React.FC<{ voice: JarvisVoice }> = ({ voice }) => 
   );
 };
 
-/** Persistent status while the mic is on and no command pill is showing: engine state, live words and a mic level bar. */
-const JarvisStatusPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
-  const { mode, listening } = voice;
+/** Translucent HUD capsule under the orb: status, live words, the last command and J.A.R.V.I.S.'s reply. */
+const JarvisCapsule: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ voice, speaking }) => {
+  const { mode, listening, event: e } = voice;
   const { phase, progress } = voice.model;
   const heard = useLiveText(voice);
-  let text: string;
-  if (heard) text = `Hearing: \u201c${heard}\u201d`;
-  else if (mode === 'fast') text = listening ? 'Listening (Fast Online)...' : 'Starting voice...';
-  else if (phase === 'downloading') text = `Downloading voice model... ${Math.round(progress * 100)}%`;
-  else if (phase === 'ready') text = listening ? 'Listening (Offline)...' : 'Opening microphone...';
-  else text = 'Loading offline voice model...';
+  let body: React.ReactNode;
+  if (e) {
+    body = e.error ? (
+      <span className="text-bad">{e.heard}</span>
+    ) : e.reply ? (
+      <>
+        <span className="font-mono">&ldquo;{e.heard}&rdquo;</span>
+        <span className="text-accent font-semibold"> → {e.reply}</span>
+      </>
+    ) : (
+      <>
+        Heard: <span className="font-mono">&ldquo;{e.heard}&rdquo;</span> (not a command)
+      </>
+    );
+  } else if (heard) {
+    body = (
+      <>
+        Hearing: <span className="font-mono">&ldquo;{heard}&rdquo;</span>
+      </>
+    );
+  } else {
+    let text: string;
+    if (speaking) text = 'Speaking...';
+    else if (mode === 'fast') text = listening ? 'Listening (Fast Online)...' : 'Starting voice...';
+    else if (phase === 'downloading') text = `Downloading voice model... ${Math.round(progress * 100)}%`;
+    else if (phase === 'ready') text = listening ? 'Listening (Offline)...' : 'Opening microphone...';
+    else text = 'Loading offline voice model...';
+    body = <span className="uppercase tracking-widest font-mono text-[11px] text-fg-soft">{text}</span>;
+  }
   return (
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-7rem)] sm:max-w-md inline-flex flex-col gap-1 px-3.5 py-2 rounded-2xl border border-line-strong bg-panel/90 backdrop-blur-md shadow-lg text-xs sm:text-sm text-fg-muted"
+      className={`hud-brackets hud-grid relative pointer-events-none w-max max-w-[calc(100vw-7rem)] sm:max-w-md flex flex-col gap-1 px-4 py-2 rounded-xl border bg-panel/80 backdrop-blur-md shadow-[0_0_18px_rgb(var(--c-accent)/0.18)] text-xs sm:text-sm text-fg transition-opacity duration-300 ${
+        e?.error ? 'border-bad/60' : 'border-accent/40'
+      } ${e && voice.fading ? 'opacity-0' : 'opacity-100'}`}
     >
-      <span className="inline-flex items-center gap-2 min-w-0">
-        <Mic className="w-4 h-4 shrink-0 text-accent" aria-hidden="true" />
-        <span className={`truncate ${heard ? 'font-mono text-fg' : ''}`}>{text}</span>
-      </span>
-      <LevelBar voice={voice} className="w-full" />
+      <div className="hud-tag">J.A.R.V.I.S // VOICE{voice.active ? (mode === 'fast' ? ' · FAST ONLINE' : ' · OFFLINE') : ''}</div>
+      <div className="truncate">{body}</div>
+      {voice.active && <LevelBar voice={voice} className="w-full" />}
     </div>
   );
 };
 
-/** Compact, dismissible J.A.R.V.I.S. Suggestions card; tapping a suggestion runs it. */
+/** Compact, dismissible J.A.R.V.I.S. Suggestions chips; tapping a chip runs the command. */
 const JarvisSuggestionsCard: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
   const s = voice.suggestions;
   if (!s) return null;
@@ -277,21 +302,21 @@ const JarvisSuggestionsCard: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
     <div
       role="dialog"
       aria-label="J.A.R.V.I.S. Suggestions"
-      className="absolute top-16 left-1/2 -translate-x-1/2 z-20 w-[calc(100%-2rem)] sm:w-96 rounded-xl border border-accent/60 bg-panel/95 backdrop-blur-md shadow-lg p-3 text-xs sm:text-sm text-fg"
+      className="hud-brackets hud-grid relative pointer-events-auto w-[calc(100vw-2rem)] sm:w-96 max-w-full rounded-xl border border-accent/40 bg-panel/85 backdrop-blur-md shadow-[0_0_18px_rgb(var(--c-accent)/0.18)] p-2.5 text-xs sm:text-sm text-fg"
     >
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <span className="font-semibold text-accent">J.A.R.V.I.S. Suggestions</span>
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <span className="hud-tag">J.A.R.V.I.S. Suggestions</span>
         <button type="button" onClick={voice.dismissSuggestions} aria-label="Dismiss suggestions" className="p-1 rounded-md text-fg-muted hover:text-fg hover:bg-raised-hover">
           <X className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
-      <ul className="space-y-1.5">
+      <ul className="flex flex-col gap-1">
         {s.items.map((it) => (
           <li key={it.say}>
             <button
               type="button"
               onClick={() => voice.say(it.say)}
-              className="w-full text-left px-2.5 py-1.5 rounded-lg border border-line-strong bg-raised hover:bg-raised-hover transition-colors"
+              className="w-full text-left px-2.5 py-1.5 rounded-lg border border-accent/30 bg-raised/80 hover:bg-raised-hover transition-colors"
             >
               <span className="font-mono text-accent">&ldquo;{it.say}&rdquo;</span>
               <span className="text-fg-muted"> {it.why}</span>
@@ -303,41 +328,39 @@ const JarvisSuggestionsCard: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
   );
 };
 
-/** Floating pill at the top-centre of the 3D view: what was heard and what J.A.R.V.I.S. did (fades after 2.5 s), plus status and suggestions. */
+/** The floating core orb (never captures pointer events, so the 3D engine can still be orbited). */
+const JarvisOrbHud: React.FC<{ voice: JarvisVoice; speaking: boolean }> = ({ voice, speaking }) => {
+  const levelRef = useRef(0);
+  const { subscribeLive } = voice;
+  useEffect(
+    () =>
+      subscribeLive((l) => {
+        levelRef.current = l.level;
+      }),
+    [subscribeLive]
+  );
+  const loading = voice.mode === null || (voice.mode === 'offline' && voice.model.phase !== 'ready');
+  const state: OrbState = speaking ? 'speaking' : loading ? 'loading' : voice.listening ? 'listening' : 'idle';
+  return <JarvisCoreOrb size={116} state={state} levelRef={levelRef} isSpeaking={speaking} />;
+};
+
+/** J.A.R.V.I.S. HUD at the top-centre of the 3D view: orb, status / reply capsule and suggestion chips. */
 export const JarvisPill: React.FC<{ voice: JarvisVoice }> = ({ voice }) => {
-  const e = voice.event;
+  const [speaking, setSpeaking] = useState(false);
+  useEffect(() => {
+    if (!voice.active) {
+      setSpeaking(false);
+      return;
+    }
+    const id = window.setInterval(() => setSpeaking(isJarvisSpeaking()), 100);
+    return () => window.clearInterval(id);
+  }, [voice.active]);
+  if (!voice.active && !voice.event && !voice.suggestions) return null;
   return (
-    <>
-      {e ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-7rem)] sm:max-w-md inline-flex items-center gap-2 px-3.5 py-2 rounded-full border bg-panel/90 backdrop-blur-md shadow-lg text-xs sm:text-sm transition-opacity duration-300 ${
-            voice.fading ? 'opacity-0' : 'opacity-100'
-          } ${e.error ? 'border-bad/60 text-bad' : e.reply ? 'border-accent/70 text-fg' : 'border-line-strong text-fg-muted'}`}
-        >
-          <Mic className={`w-4 h-4 shrink-0 ${e.error ? 'text-bad' : 'text-accent'}`} aria-hidden="true" />
-          {e.error ? (
-            <span className="truncate">{e.heard}</span>
-          ) : (
-            <span className="truncate">
-              {e.reply ? (
-                <>
-                  <span className="font-mono">&ldquo;{e.heard}&rdquo;</span>
-                  <span className="text-accent font-semibold"> → {e.reply}</span>
-                </>
-              ) : (
-                <>
-                  Heard: <span className="font-mono">&ldquo;{e.heard}&rdquo;</span> (not a command)
-                </>
-              )}
-            </span>
-          )}
-        </div>
-      ) : voice.active ? (
-        <JarvisStatusPill voice={voice} />
-      ) : null}
+    <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-full">
+      {voice.active && <JarvisOrbHud voice={voice} speaking={speaking} />}
+      {(voice.active || voice.event) && <JarvisCapsule voice={voice} speaking={speaking} />}
       <JarvisSuggestionsCard voice={voice} />
-    </>
+    </div>
   );
 };

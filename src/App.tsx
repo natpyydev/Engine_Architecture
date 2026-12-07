@@ -554,6 +554,7 @@ export const App: React.FC = () => {
           {theme === 'moss' && <div aria-hidden="true" className="moss-vignette absolute inset-0 z-[2] pointer-events-none" />}
           {theme === 'ultra' && <div aria-hidden="true" className="ultra-vignette absolute inset-0 z-[2] pointer-events-none" />}
           {theme === 'christmas' && <div aria-hidden="true" className="christmas-vignette absolute inset-0 z-[2] pointer-events-none" />}
+          {!zen && <div aria-hidden="true" className="hud-frame absolute inset-1.5 z-[3] pointer-events-none" />}
           <div className="absolute top-3 right-3 z-10 flex flex-col-reverse items-end gap-2 xl:flex-row xl:items-center">
             <div
               role="group"
